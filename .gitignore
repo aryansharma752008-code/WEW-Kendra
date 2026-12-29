@@ -1,0 +1,40 @@
+# API keys and credentials
+.env
+.env.*
+**/.env
+!.env.example
+*.pem
+*.key
+
+# Python virtual environments
+venv/
+.venv/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# Node.js
+node_modules/
+dist/
+build/
+
+# Database files and backups
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+*.backup
+
+# Logs and temporary files
+*.log
+*.tmp
+
+# IDE and system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
