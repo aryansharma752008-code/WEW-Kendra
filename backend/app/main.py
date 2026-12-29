@@ -1,9 +1,4 @@
-allow_origins=[
-    "http://localhost:8000",
-    "http://127.0.0.1:8000",
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-],from fastapi import FastAPI
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.locations import router as locations_router
@@ -30,7 +25,7 @@ app.add_middleware(
         "http://127.0.0.1:8000",
         "http://localhost:5173",
         "http://127.0.0.1:5173",
-        "https://wew-kendra.onrender.com",
+        "https://wew-kendra-1.onrender.com",
     ],
     allow_credentials=True,
     allow_methods=["*"],
