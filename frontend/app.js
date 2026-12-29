@@ -59,7 +59,10 @@ const initialState = {
 };
 initialState.chat = [{ role: 'system', text: assistantIntroText }];
 const storageKey = 'wew-kendra-demo-v1';
-const BACKEND_API_BASE = window.WEW_KENDRA_API_BASE || `http://${window.location.hostname || '127.0.0.1'}:8006`;
+const BACKEND_API_BASE = window.WEW_KENDRA_API_BASE ||
+    (["localhost", "127.0.0.1"].includes(window.location.hostname)
+        ? `http://${window.location.hostname}:8006`
+        : "https://wew-kendra.onrender.com");
 const API_BASE = BACKEND_API_BASE;
 const CHAT_API_BASE = BACKEND_API_BASE;
 function loadState() {
