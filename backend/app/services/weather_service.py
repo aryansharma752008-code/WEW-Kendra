@@ -1,5 +1,8 @@
-"""Open-Meteo weather data access for the Phase 2 weather endpoint."""
+﻿"""Open-Meteo weather data access for the Phase 2 weather endpoint."""
 
+import asyncio
+import time
+from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any
 
@@ -90,7 +93,7 @@ def _validate_response(payload: Any) -> tuple[
     return body, current, current_units, hourly, hourly_units
 
 
-async def fetch_weather(latitude: float, longitude: float) -> dict[str, Any]:
+async def _fetch_weather_uncached(latitude: float, longitude: float) -> dict[str, Any]:
     """Fetch current and next-24-hour weather data from Open-Meteo."""
 
     params = {
@@ -110,6 +113,10 @@ async def fetch_weather(latitude: float, longitude: float) -> dict[str, Any]:
     except httpx.TimeoutException as exc:
         raise WeatherServiceError(504, "Open-Meteo request timed out.") from exc
     except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 429:
+            raise WeatherServiceError(
+                429, "Open-Meteo rate limit reached."
+            ) from exc
         raise WeatherServiceError(
             502,
             f"Open-Meteo returned HTTP {exc.response.status_code}.",
@@ -161,3 +168,67 @@ async def fetch_weather(latitude: float, longitude: float) -> dict[str, Any]:
         },
         "retrieved_at": retrieved_at,
     }
+# Weather cache and rate-limit protection
+
+CACHE_TTL = 900
+MAX_CACHE_SIZE = 256
+RATE_LIMIT_COOLDOWN = 900
+
+_weather_cache = {}
+_weather_lock = asyncio.Lock()
+_cooldown_until = 0.0
+
+
+async def fetch_weather(
+    latitude: float, longitude: float
+) -> dict[str, Any]:
+
+    global _cooldown_until
+
+    key = (latitude, longitude)
+
+    async with _weather_lock:
+        now = time.monotonic()
+
+        cached = _weather_cache.get(key)
+
+        if cached and now - cached[0] < CACHE_TTL:
+            return deepcopy(cached[1])
+
+        if now < _cooldown_until:
+            raise WeatherServiceError(
+                503,
+                "Weather provider temporarily rate limited."
+            )
+
+        try:
+            result = await _fetch_weather_uncached(
+                latitude, longitude
+            )
+
+        except WeatherServiceError as exc:
+            if exc.status_code == 429:
+                _cooldown_until = (
+                    time.monotonic() + RATE_LIMIT_COOLDOWN
+                )
+
+                raise WeatherServiceError(
+                    503,
+                    "Weather provider temporarily rate limited."
+                ) from exc
+
+            raise
+
+        if len(_weather_cache) >= MAX_CACHE_SIZE:
+            oldest = min(
+                _weather_cache,
+                key=lambda k: _weather_cache[k][0]
+            )
+            del _weather_cache[oldest]
+
+        _weather_cache[key] = (
+            time.monotonic(),
+            deepcopy(result)
+        )
+
+        return result
