@@ -5,11 +5,12 @@ This status distinguishes implemented/locally tested behavior from requested but
 ## Verified in this workspace
 
 - Installed the declared backend requirements in `backend/venv` using Python 3.13.14.
-- `backend/tests`: **57 passed** in the latest full run.
+- `backend/tests`: **58 passed** in the latest full run.
 - `node --check frontend/app.js` passed.
 - TestClient checks and a real Uvicorn HTTP smoke test returned HTTP 200 for the frontend, `/api/health`, local location search, synthetic weather, the 15-agent catalog, and a completed LangGraph workflow.
 - Added SQLite-compatible local persistence for registration, login/logout, profile updates, saved locations, citizen reports, and privacy-grouped nearby aggregates; targeted persistence and ORM tests pass.
 - A desktop browser flow against temporary SQLite verified account registration/login, saved-location creation, and report submission. Each agent now exposes its own JSON input schema and standalone run/history controls; the catalog returns all 15 schemas. The frontend uses same-origin API requests on arbitrary ports. No full product E2E or mobile visual test was run.
+- A desktop browser verified the city-map OpenStreetMap fallback and report-marker disclaimer when no Google Maps key is configured. Google Maps itself was not tested because this workspace has no Google Maps key.
 - All 15 individual agent APIs and LangGraph specialist nodes now invoke independent, role-specific Gemini reasoning when configured; without a key, text agents explicitly use local specialist mode. The Vision card accepts image bytes and uses Gemini multimodal analysis. Provider behavior is covered with mocked tests; a successful live Gemini response has not been verified.
 
 ## Feature status
@@ -24,6 +25,7 @@ This status distinguishes implemented/locally tested behavior from requested but
 | LangGraph | Bounded supervisor, conditional fan-out to specialist nodes, role-specific Gemini reasoning when configured, result aggregation, an 80-second timeout, and redacted API-run workflow history are implemented. No durable queue, retry/cancel lifecycle, approval UI, or automatic scheduler is implemented. |
 | Route planning | Implemented with NetworkX Dijkstra on a small synthetic local graph and scenario closures. It is not city street routing and is unsafe for real travel. |
 | Frontend | Existing static responsive dashboard is served by FastAPI; local catalog/weather/scenario and agent/workflow endpoints are connected. This is not the requested React/Vite application, and there is no full browser E2E suite. |
+| City map | Uses Google Maps JavaScript when `GOOGLE_MAPS_API_KEY` is configured; otherwise clearly reports and falls back to OpenStreetMap. The browser key must be restricted by HTTP referrer. |
 | Gemini | Shared backend Gemini configuration drives all 15 independent specialist brains and the citizen chat. Without a key, text agents use labelled local mode; a configured provider failure is explicit. No successful live provider response has been verified. |
 | Authentication, reports, profile | SQLite initializes automatically for local auth, password changes with session revocation, profile updates, saved locations, and citizen reports. A desktop browser flow verified registration/login, location save, and report submission. PostgreSQL/PostGIS support remains optional. Report image upload and administrator review/status workflows remain unfinished. |
 | Vision | JPEG/PNG/WebP input is validated and sent to Gemini for multimodal analysis when configured; uploaded bytes are not stored by the app. No real-key provider call was tested. |
@@ -58,7 +60,7 @@ Every listed agent has an independent module and can be called at `POST /api/age
 
 - Optional Gemini: configure `GEMINI_API_KEY` and a supported `GEMINI_MODEL` in `backend/.env`; this workspace did not verify a real provider call.
 - Local setup initializes the default SQLite database. PostgreSQL deployments require a configured PostgreSQL/PostGIS `DATABASE_URL` and Alembic migrations.
-- Map tiles still use OpenStreetMap tile hosting in the existing frontend; offline tile serving is not included.
+- Optional Google Maps: configure a Maps JavaScript API key restricted to the site's HTTP referrers in `GOOGLE_MAPS_API_KEY` in `backend/.env`; OpenStreetMap remains the explicit fallback.
 - Do not use any scenario score, route, notification, resource, or generated report for actual emergency decisions. For immediate danger in India, call **112** and follow local authorities.
 
 ## Local commands

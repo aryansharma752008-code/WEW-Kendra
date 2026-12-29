@@ -19,6 +19,10 @@ Copy the environment template to `backend/.env` and set `GEMINI_API_KEY` there. 
 
 Each agent keeps its own validated input contract, specialty instruction, and deterministic tools. Gemini interprets that agent's tool result; it does not replace calculated risk values, synthetic weather, or graph routes. Without a key, text agents remain usable in clearly labelled local specialist mode. Vision requires an image and a configured Gemini key; choose an image in its dashboard card to analyze it. The image is sent to Gemini and is not saved by this app. A provider/model error is reported rather than silently falling back after a configured Gemini request fails.
 
+## Google Maps
+
+Set `GOOGLE_MAPS_API_KEY` in `backend/.env` to show Google Maps in the city map. Enable the Maps JavaScript API and restrict the browser key to your local/deployed HTTP referrers and that API in Google Cloud; the browser key is necessarily visible to visitors, so never use an unrestricted key. If it is unset or Google Maps fails to load, the map explicitly falls back to OpenStreetMap. The city map continues to identify unverified reports and illustrative environmental data as such.
+
 ## Demo functionality
 
 - Search a bundled catalog of Indian cities and state/UT capitals without a geocoding service.
@@ -30,6 +34,7 @@ Each agent keeps its own validated input contract, specialty instruction, and de
 - Each card reports whether a Gemini key is configured; the returned `ai_brain` object identifies the provider/model used for that execution.
 - Run a one-pass, bounded LangGraph supervisor workflow at `POST /api/workflows/run`. A workflow executes the selected specialist nodes, aggregates structured outputs, and records redacted metadata.
 - View backend health at `/api/health` and system/provider status at `/api/system/status`.
+- Load the restricted browser-map configuration at `/api/maps/config`; its key is only used to load Google Maps JavaScript and must be referrer-restricted.
 
 Demo scores and category limits are illustrative engineering assumptions, not validated hydrological thresholds. Routes use a small synthetic local graph and must not be used to guide real travel. Demo resource availability is not a real facility listing.
 

@@ -164,6 +164,19 @@ class AgentApiTests(unittest.TestCase):
         self.assertFalse(heavy["data_source"]["live_api"])
         self.assertGreater(heavy["measurements"]["current"]["precipitation"], dry["measurements"]["current"]["precipitation"])
 
+    def test_google_maps_config_is_optional_and_key_is_delivered_only_to_browser_config(self):
+        import os
+
+        with patch.dict(os.environ, {"GOOGLE_MAPS_API_KEY": "restricted-test-key"}):
+            configured = self.client.get("/api/maps/config")
+        self.assertEqual(configured.status_code, 200)
+        self.assertTrue(configured.json()["configured"])
+        self.assertEqual(configured.json()["api_key"], "restricted-test-key")
+
+        with patch.dict(os.environ, {"GOOGLE_MAPS_API_KEY": ""}):
+            unconfigured = self.client.get("/api/maps/config")
+        self.assertEqual(unconfigured.json(), {"configured": False, "api_key": None})
+
     def test_risk_endpoint_returns_combined_demo_scores(self):
         response = self.client.get("/api/risk/assessment", params={"latitude": 19.076, "longitude": 72.8777})
         self.assertEqual(response.status_code, 200)

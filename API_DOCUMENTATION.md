@@ -8,6 +8,7 @@ FastAPI Swagger UI: `/docs`. The API serves the static frontend at `/` and is co
 |---|---|---|
 | GET | `/health`, `/api/health` | Health status |
 | GET | `/api/system/status` | Data mode and provider configuration status |
+| GET | `/api/maps/config` | Restricted browser Google Maps API key configuration; the key must be HTTP-referrer restricted |
 | GET | `/api/locations/states` | 28 states and 8 union territories |
 | GET | `/api/locations/cities` | Bundled synthetic city catalog |
 | GET | `/api/locations/search?query=Agra&limit=10` | Local case-insensitive search |

@@ -101,6 +101,9 @@ let reportMessage = '';
 let reportBusy = false;
 let mapCategory = 'all';
 let leafletMap = null;
+let googleMap = null;
+let googleMapMarkers = [];
+let googleMapsApiPromise = null;
 const reportCategories = ['urban_waterlogging','flooding','blocked_drainage','road_blockage_due_to_water','damaged_drainage_infrastructure','other'];
 const categoryLabel = value => value.replaceAll('_', ' ');
 const markerColors = { urban_waterlogging: '#538fbc', flooding: '#ca5c51', blocked_drainage: '#a87946', road_blockage_due_to_water: '#955b9e', damaged_drainage_infrastructure: '#ad8d3c', other: '#738478' };
@@ -401,7 +404,7 @@ function overview() {
       <div><div class="section-row"><h2>Local risk map</h2>${cityPicker()}</div>${mapCard()}<section class="card agent-status-card"><div class="section-row"><h2>AI support team</h2><button class="section-link" data-view="assistant">Ask assistant →</button></div><div class="mini-agent-grid">${agents.slice(0, 4).map(([glyph,name,desc]) => `<div class="agent-chip"><span class="agent-chip-icon">${icon(glyph)}</span><div><strong>${name}</strong><span>Demo tools · rules-based</span></div><i class="agent-status"></i></div>`).join('')}</div></section></div></div>`;
 }
 function mapPage() {
-  return `${heading('GEOGRAPHIC VIEW','City map','Explore real OpenStreetMap geography alongside clearly labelled, illustrative demo risk information.',cityPicker())}
+  return `${heading('GEOGRAPHIC VIEW','City map','Explore Google Maps when configured, with OpenStreetMap as a fallback. Risk information remains clearly labelled and illustrative.',cityPicker())}
     ${demoNote()}<div class="grid map-layout" style="margin-top:15px">${mapCard(true)}<div><section class="card map-side-card"><div class="section-row"><h2>Demo area outlook</h2><span class="badge">${currentCity().risk}</span></div><div class="risk-score"><div class="risk-ring"><strong>42</strong></div><p><strong>Illustrative risk indicator</strong><br>Demo-only score. Not a measured hazard level or official warning.</p></div><div class="location-list" style="margin-top:16px"><div class="location-item"><strong>${icon('rain')} Rain today</strong><span>${currentCity().rain} · demo</span></div><div class="location-item"><strong>${icon('thermometer')} Temperature</strong><span>${currentCity().temp} · demo</span></div><div class="location-item"><strong>Saved map center</strong><span>${escapeHTML(currentCity().lat.toFixed(4))}, ${escapeHTML(currentCity().lon.toFixed(4))}</span></div></div></section><section class="card"><div class="section-row"><h2>Saved locations</h2><button class="section-link" data-view="profile">Manage →</button></div>${state.locations.map(loc => `<div class="saved-location">${icon('pin')}<div><strong>${escapeHTML(loc.city)}</strong><small>${escapeHTML(loc.area)} · demo location</small></div><button data-action="set-city" data-city="${escapeHTML(loc.city)}">View</button></div>`).join('')}</section></div></div>`;
 }
 function alertsPage() {
@@ -505,17 +508,16 @@ alertsPage = function () {
 };
 mapCard = function (wide = false) {
   const filters = `<select id="map-category" class="city-select" aria-label="Report category filter"><option value="all">All report categories</option>${reportCategories.map(category => `<option value="${category}" ${category === mapCategory ? 'selected' : ''}>${categoryLabel(category)}</option>`).join('')}</select>`;
-  return `<section class="card map-card ${wide ? 'wide-map' : ''}"><div class="map-card-head"><div><h3>Interactive city map</h3><p>OpenStreetMap contributors · ${escapeHTML(state.activeCity)}</p></div>${wide ? filters : `<button class="section-link" data-view="map">Explore map →</button>`}</div><div id="interactive-map" class="map-frame-wrap" role="application" aria-label="Interactive map centered on ${escapeHTML(state.activeCity)}"></div><div class="map-legend">${reportCategories.map(category => `<span><i style="background:${markerColors[category]}"></i>${categoryLabel(category)}</span>`).join('')}</div><div class="map-note">Markers are approximate 0.05° aggregates of unverified citizen reports, not confirmed flood zones or precise residences.</div></section>`;
+  return `<section class="card map-card ${wide ? 'wide-map' : ''}"><div class="map-card-head"><div><h3>Interactive city map</h3><p id="map-provider">${escapeHTML(state.activeCity)} · loading map provider</p></div>${wide ? filters : `<button class="section-link" data-view="map">Explore map →</button>`}</div><div id="interactive-map" class="map-frame-wrap" role="application" aria-label="Interactive map centered on ${escapeHTML(state.activeCity)}"></div><div class="map-legend">${reportCategories.map(category => `<span><i style="background:${markerColors[category]}"></i>${categoryLabel(category)}</span>`).join('')}</div><div class="map-note">Markers are approximate 0.05° aggregates of unverified citizen reports, not confirmed flood zones or precise residences.</div></section>`;
 };
-function renderLeafletMap() {
-  const element = document.getElementById('interactive-map');
+function renderLeafletMap(element) {
   if (!element) return;
   if (leafletMap?.getContainer() === element) return;
   if (!window.L) { element.textContent = 'Map tiles are unavailable. Report details remain accessible in My Reports.'; return; }
   const city = currentCity();
   leafletMap = window.L.map(element).setView([city.lat, city.lon], 12);
   window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap contributors', maxZoom: 18 }).addTo(leafletMap);
-  window.L.marker([city.lat, city.lon]).addTo(leafletMap).bindPopup('Selected location · ' + escapeHTML(state.activeCity));
+  window.L.marker([city.lat, city.lon]).addTo(leafletMap).bindPopup('Selected city center · ' + escapeHTML(state.activeCity));
   for (const group of nearbyGroups) {
     if (mapCategory !== 'all' && group.category !== mapCategory) continue;
     const color = markerColors[group.category] || markerColors.other;
@@ -523,6 +525,84 @@ function renderLeafletMap() {
       .addTo(leafletMap).bindPopup(`${escapeHTML(categoryLabel(group.category))}: ${group.report_count} unverified citizen report(s). Approximate area only.`);
   }
   setTimeout(() => leafletMap?.invalidateSize(), 60);
+}
+function loadGoogleMapsApi(apiKey) {
+  if (window.google?.maps) return Promise.resolve(window.google.maps);
+  if (googleMapsApiPromise) return googleMapsApiPromise;
+  googleMapsApiPromise = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(apiKey)}&v=weekly&loading=async`;
+    script.async = true;
+    script.defer = true;
+    script.onload = () => window.google?.maps
+      ? resolve(window.google.maps)
+      : reject(new Error('Google Maps loaded without its JavaScript API.'));
+    script.onerror = () => reject(new Error('Google Maps JavaScript API could not be loaded.'));
+    document.head.appendChild(script);
+  });
+  return googleMapsApiPromise;
+}
+async function renderGoogleMap() {
+  const element = document.getElementById('interactive-map');
+  if (!element) return;
+  if (googleMap?.getDiv() === element || leafletMap?.getContainer() === element) return;
+  const provider = document.getElementById('map-provider');
+  const city = currentCity();
+  try {
+    const response = await fetch(`${API_BASE}/api/maps/config`);
+    const config = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(`Map configuration request failed (${response.status}).`);
+    if (!element.isConnected) return;
+    if (!config.configured || !config.api_key) {
+      if (provider) provider.textContent = `OpenStreetMap fallback · Google Maps key not configured · ${state.activeCity}`;
+      renderLeafletMap(element);
+      return;
+    }
+    const maps = await loadGoogleMapsApi(config.api_key);
+    if (!element.isConnected) return;
+    if (provider) provider.textContent = `Google Maps · ${state.activeCity}`;
+    googleMap = new maps.Map(element, {
+      center: { lat: city.lat, lng: city.lon },
+      zoom: 12,
+      mapTypeControl: false,
+      streetViewControl: false,
+      clickableIcons: false
+    });
+    const infoWindow = new maps.InfoWindow();
+    const centerMarker = new maps.Marker({
+      map: googleMap,
+      position: { lat: city.lat, lng: city.lon },
+      title: `Selected city center · ${state.activeCity}`
+    });
+    googleMapMarkers.push(centerMarker);
+    for (const group of nearbyGroups) {
+      if (mapCategory !== 'all' && group.category !== mapCategory) continue;
+      const color = markerColors[group.category] || markerColors.other;
+      const marker = new maps.Marker({
+        map: googleMap,
+        position: { lat: group.latitude, lng: group.longitude },
+        title: `${categoryLabel(group.category)} · ${group.report_count} unverified reports`,
+        icon: {
+          path: maps.SymbolPath.CIRCLE,
+          scale: 8,
+          fillColor: color,
+          fillOpacity: 0.75,
+          strokeColor: color,
+          strokeWeight: 1
+        }
+      });
+      marker.addListener('click', () => {
+        infoWindow.setContent(`${escapeHTML(categoryLabel(group.category))}: ${group.report_count} unverified citizen report(s). Approximate area only.`);
+        infoWindow.open({ map: googleMap, anchor: marker });
+      });
+      googleMapMarkers.push(marker);
+    }
+  } catch (error) {
+    if (!element.isConnected) return;
+    const reason = error instanceof Error ? error.message : 'Google Maps is unavailable.';
+    if (provider) provider.textContent = `${reason} Showing OpenStreetMap fallback · ${state.activeCity}`;
+    renderLeafletMap(element);
+  }
 }
 mapPage = ((previous) => () => `${previous()}<section class="card" style="margin-top:14px"><form id="map-search-form" class="chat-compose"><input name="query" required minlength="2" placeholder="Search Indian locations" aria-label="Search Indian locations"/><button class="btn" type="submit">Search</button></form>${locationSuggestions()}<p class="weather-attribution">${nearbyGroups.length ? `${nearbyGroups.reduce((total, group) => total + group.report_count, 0)} unverified reports within 10 km` : 'No citizen reports within 10 km.'}</p></section>`)(mapPage);
 reportPage = function () {
@@ -573,11 +653,14 @@ function agentsPage() {
 const pages = { overview, map: mapPage, alerts: alertsPage, report: reportPage, assistant: assistantPage, agents: agentsPage, profile: profilePage, admin: adminPage };
 function render() {
   if (leafletMap) { leafletMap.remove(); leafletMap = null; }
+  for (const marker of googleMapMarkers) marker.setMap(null);
+  googleMapMarkers = [];
+  googleMap = null;
   document.documentElement.lang = state.profile.language === 'hi' ? 'hi' : 'en';
   document.getElementById('app').innerHTML = `<div class="app-shell">${sidebar()}<main class="main">${topbar()}<div class="page-enter">${(pages[state.view] || overview)()}</div></main></div><nav class="mobile-nav" aria-label="Mobile navigation">${[navItems[0],navItems[1],navItems[2],navItems[3],navItems[4]].map(item => navButton(item,true)).join('')}</nav>`;
   const chatWindow = document.getElementById('chat-window');
   if (chatWindow) chatWindow.scrollTop = chatWindow.scrollHeight;
-  if (document.getElementById('interactive-map')) setTimeout(renderLeafletMap, 0);
+  if (document.getElementById('interactive-map')) setTimeout(renderGoogleMap, 0);
 }
 let toastTimer;
 function toast(message) {

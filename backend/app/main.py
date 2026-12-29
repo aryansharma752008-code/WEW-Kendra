@@ -81,5 +81,11 @@ def system_status():
     }
 
 
+@app.get("/api/maps/config")
+def maps_config():
+    api_key = os.getenv("GOOGLE_MAPS_API_KEY", "").strip()
+    return {"configured": bool(api_key), "api_key": api_key or None}
+
+
 if FRONTEND_DIR.is_dir():
     app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")
