@@ -5,10 +5,10 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Query
 
 from app.services.location_service import (
-    OPEN_METEO_GEOCODING_URL,
     LocationServiceError,
     search_locations,
 )
+from app.services.demo_environment import locations
 
 
 router = APIRouter(prefix="/api/locations", tags=["locations"])
@@ -62,7 +62,7 @@ async def search_indian_locations(
     language: Literal["en", "hi"] = Query("en", description="Result language"),
     limit: int = Query(10, ge=1, le=20, description="Maximum number of results"),
 ):
-    """Search for Indian locations through Open-Meteo geocoding."""
+    """Search the bundled synthetic Indian location catalog."""
 
     normalized_query = query.strip()
     if len(normalized_query) < 2:
@@ -81,8 +81,9 @@ async def search_indian_locations(
         "language": language,
         "results": results,
         "data_source": {
-            "name": "Open-Meteo Geocoding API",
-            "url": OPEN_METEO_GEOCODING_URL,
+            "name": "WEW Kendra seeded local demo catalog",
+            "type": "synthetic",
+            "live_api": False,
         },
     }
 
@@ -102,3 +103,14 @@ async def list_indian_states_and_union_territories():
             "union_territories": len(UNION_TERRITORIES),
         },
     }
+
+
+@router.get("/cities")
+async def list_demo_cities():
+    return {"results": locations(), "data_type": "synthetic_demo_catalog"}
+
+
+@router.get("/districts")
+async def list_demo_districts(state: str = Query(..., min_length=2)):
+    districts = sorted({item["district"] for item in locations() if item["state"].casefold() == state.casefold()})
+    return {"state": state, "results": districts, "data_type": "synthetic_demo_catalog"}

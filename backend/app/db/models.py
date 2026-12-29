@@ -3,10 +3,31 @@
 from datetime import datetime
 
 from geoalchemy2 import Geography
+from geoalchemy2.elements import WKTElement
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.types import TypeDecorator
 
 from app.db.database import Base
+
+
+class GeographyPoint(TypeDecorator):
+    """Use native PostGIS geography in production and WKT text with SQLite."""
+
+    impl = Text
+    cache_ok = True
+    geometry_type = "POINT"
+    srid = 4326
+
+    def load_dialect_impl(self, dialect):
+        if dialect.name == "postgresql":
+            return dialect.type_descriptor(
+                Geography(geometry_type=self.geometry_type, srid=self.srid, spatial_index=False)
+            )
+        return dialect.type_descriptor(Text())
+
+    def process_bind_param(self, value, dialect):
+        return value.desc if isinstance(value, WKTElement) else value
 
 
 class TimestampMixin:
@@ -71,7 +92,7 @@ class Location(TimestampMixin, Base):
     timezone: Mapped[str | None] = mapped_column(String(80))
     latitude: Mapped[float] = mapped_column(Numeric(9, 6), nullable=False)
     longitude: Mapped[float] = mapped_column(Numeric(9, 6), nullable=False)
-    geom = mapped_column(Geography(geometry_type="POINT", srid=4326, spatial_index=False), nullable=False)
+    geom = mapped_column(GeographyPoint(), nullable=False)
 
     user: Mapped[User] = relationship(back_populates="locations")
     reports: Mapped[list["CitizenReport"]] = relationship(back_populates="location")
@@ -99,7 +120,7 @@ class CitizenReport(TimestampMixin, Base):
     city: Mapped[str | None] = mapped_column(String(160))
     latitude: Mapped[float] = mapped_column(Numeric(9, 6), nullable=False)
     longitude: Mapped[float] = mapped_column(Numeric(9, 6), nullable=False)
-    geom = mapped_column(Geography(geometry_type="POINT", srid=4326, spatial_index=False), nullable=False)
+    geom = mapped_column(GeographyPoint(), nullable=False)
 
     user: Mapped[User] = relationship(back_populates="reports")
     location: Mapped[Location | None] = relationship(back_populates="reports")
@@ -122,4 +143,4 @@ class MonitoringStation(TimestampMixin, Base):
     latitude: Mapped[float] = mapped_column(Numeric(9, 6), nullable=False)
     longitude: Mapped[float] = mapped_column(Numeric(9, 6), nullable=False)
     source_name: Mapped[str | None] = mapped_column(String(160))
-    geom = mapped_column(Geography(geometry_type="POINT", srid=4326, spatial_index=False), nullable=False)
+    geom = mapped_column(GeographyPoint(), nullable=False)

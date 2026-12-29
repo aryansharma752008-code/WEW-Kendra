@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+
 from dotenv import load_dotenv
 
 
@@ -139,6 +140,77 @@ def _generate_sync(api_key: str, model: str, prompt: str) -> str:
         raise
     except Exception as exc:
         raise _provider_error(exc) from exc
+
+
+def _generate_structured_sync(
+    api_key: str,
+    model: str,
+    system_instruction: str,
+    prompt: str,
+    response_schema: dict[str, Any],
+    image: tuple[bytes, str] | None = None,
+) -> str:
+    try:
+        from google import genai
+        from google.genai import types
+    except ImportError as exc:
+        raise GeminiServiceError(503, "The google-genai SDK is not installed.") from exc
+
+    try:
+        client = genai.Client(api_key=api_key)
+        config = types.GenerateContentConfig(
+            system_instruction=system_instruction,
+            response_mime_type="application/json",
+            response_schema=response_schema,
+            temperature=0.2,
+            max_output_tokens=600,
+        )
+        contents: str | list[Any] = prompt
+        if image is not None:
+            image_bytes, mime_type = image
+            contents = [prompt, types.Part.from_bytes(data=image_bytes, mime_type=mime_type)]
+        response = client.models.generate_content(
+            model=model,
+            contents=contents,
+            config=config,
+        )
+        output = getattr(response, "text", None)
+        if not isinstance(output, str) or not output.strip():
+            raise GeminiServiceError(502, "Gemini returned an empty structured response.")
+        return output.strip()
+    except GeminiServiceError:
+        raise
+    except Exception as exc:
+        raise _provider_error(exc) from exc
+
+
+async def generate_structured_reply(
+    system_instruction: str,
+    prompt: str,
+    response_schema: dict[str, Any],
+    image: tuple[bytes, str] | None = None,
+) -> tuple[str, str]:
+    """Generate a schema-constrained agent response without blocking the event loop."""
+
+    api_key, model = get_gemini_config()
+    if not api_key:
+        raise GeminiServiceError(503, "Gemini API key is not configured. Set GEMINI_API_KEY in backend/.env.")
+    try:
+        response = await asyncio.wait_for(
+            asyncio.to_thread(
+                _generate_structured_sync,
+                api_key,
+                model,
+                system_instruction,
+                prompt[:MAX_PROMPT_CONTEXT_CHARS],
+                response_schema,
+                image,
+            ),
+            timeout=GEMINI_TIMEOUT_SECONDS + 5,
+        )
+    except asyncio.TimeoutError as exc:
+        raise GeminiServiceError(504, "Gemini request timed out.") from exc
+    return response, model
 
 
 async def generate_reply(

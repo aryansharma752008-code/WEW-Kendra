@@ -193,6 +193,17 @@ h1 { margin: 6px 0 5px; font: 800 25px Manrope, sans-serif; letter-spacing: -.8p
 .agent-row .agent-chip-icon { width: 31px; height: 31px; }
 .agent-row strong { display: block; font-size: 10px; }
 .agent-row small { display: block; margin-top: 3px; color: #93a09a; font-size: 9px; }
+.agent-list > .agent-row { grid-template-columns: 32px minmax(0,1fr); align-items: start; }
+.agent-list > .agent-row .agent-independent { grid-column: 1 / -1; min-width: 0; }
+.agent-independent details { margin-top: 5px; }
+.agent-independent summary { color: var(--green); cursor: pointer; font-size: 10px; font-weight: 700; }
+.agent-input-fields { padding: 7px 0 7px 18px; color: var(--muted); font-size: 9px; }
+.agent-independent label { display: block; margin: 8px 0 5px; font-size: 10px; font-weight: 700; }
+.agent-independent textarea { width: 100%; min-height: 120px; resize: vertical; font: 11px/1.5 Consolas, monospace; }
+.agent-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.agent-run-output { margin-top: 11px; padding: 10px; border-radius: 9px; background: #f6f9f7; }
+.agent-run-output > strong { display: block; margin-bottom: 7px; }
+.agent-list > .agent-row .agent-output { max-height: 320px; overflow: auto; }
 .online { color: #348566; font-size: 9px; font-weight: 700; }
 .online:before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: #42aa78; }
 .demo-banner { padding: 9px 12px; border: 1px solid #f1e8d5; border-radius: 9px; background: #fffaf0; color: #866a3b; font-size: 9px; line-height: 1.55; }

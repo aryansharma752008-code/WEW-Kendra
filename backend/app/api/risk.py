@@ -22,7 +22,18 @@ async def get_risk_assessment(
         raise HTTPException(status_code=422, detail="Latitude and longitude must be finite decimal coordinates.")
     try:
         weather = await fetch_weather(latitude, longitude)
-        return assess_rainfall_risk(weather)
+        rainfall_assessment = assess_rainfall_risk(weather)
+        environmental = weather.get("demo_environment", {}).get("risk_assessment")
+        if not isinstance(environmental, dict):
+            return rainfall_assessment
+        return {
+            **environmental,
+            "location": weather.get("location"),
+            "scenario": weather.get("scenario"),
+            "rainfall_assessment": rainfall_assessment,
+            "data_source": weather.get("data_source"),
+            "generated_at": weather.get("retrieved_at"),
+        }
     except WeatherServiceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     except RiskAnalysisError as exc:

@@ -1,13 +1,15 @@
-﻿"""Open-Meteo weather data access for the Phase 2 weather endpoint."""
+﻿"""Weather data access, using reproducible local demo data by default."""
 
 import asyncio
 import time
 from copy import deepcopy
 from datetime import datetime, timezone
+import os
 from typing import Any
 
 import httpx
 
+from app.services.demo_environment import build_environment
 
 OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 REQUEST_TIMEOUT_SECONDS = 10.0
@@ -168,6 +170,58 @@ async def _fetch_weather_uncached(latitude: float, longitude: float) -> dict[str
         },
         "retrieved_at": retrieved_at,
     }
+
+
+def _demo_weather(latitude: float, longitude: float, scenario: str) -> dict[str, Any]:
+    environment = build_environment(latitude=latitude, longitude=longitude, scenario=scenario)
+    location = environment["location"]
+    current = environment["weather"]
+    hourly = environment["hourly_forecast"]
+    retrieved_at = environment["generated_at"]
+    return {
+        "location": {
+            "id": location["id"],
+            "name": location["name"],
+            "state": location["state"],
+            "district": location["district"],
+            "latitude": location["latitude"],
+            "longitude": location["longitude"],
+        },
+        "measurements": {
+            "current": {
+                "timestamp": retrieved_at,
+                "temperature": current["temperature_c"],
+                "relative_humidity": current["humidity_percent"],
+                "precipitation": current["precipitation_mm"],
+                "rain": current["precipitation_mm"],
+                "wind_speed": current["wind_speed_kmh"],
+            },
+            "hourly": {
+                "timestamps": [item["timestamp"] for item in hourly],
+                "precipitation": [item["precipitation_mm"] for item in hourly],
+                "temperature": [current["temperature_c"]] * len(hourly),
+            },
+        },
+        "units": {
+            "current": {
+                "temperature": "°C",
+                "relative_humidity": "%",
+                "precipitation": "mm",
+                "rain": "mm",
+                "wind_speed": "km/h",
+            },
+            "hourly": {"precipitation": "mm", "temperature": "°C"},
+        },
+        "data_source": {
+            "name": "WEW Kendra seeded local demo dataset",
+            "type": "synthetic",
+            "live_api": False,
+        },
+        "retrieved_at": retrieved_at,
+        "demo_data": True,
+        "scenario": environment["scenario"],
+        "demo_environment": environment,
+    }
 # Weather cache and rate-limit protection
 
 CACHE_TTL = 900
@@ -180,12 +234,13 @@ _cooldown_until = 0.0
 
 
 async def fetch_weather(
-    latitude: float, longitude: float
+    latitude: float, longitude: float, scenario: str = "moderate-rainfall"
 ) -> dict[str, Any]:
 
     global _cooldown_until
 
-    key = (latitude, longitude)
+    demo_mode = os.getenv("DATA_MODE", "demo").strip().casefold() != "live"
+    key = (latitude, longitude, scenario if demo_mode else "live")
 
     async with _weather_lock:
         now = time.monotonic()
@@ -202,9 +257,13 @@ async def fetch_weather(
             )
 
         try:
-            result = await _fetch_weather_uncached(
-                latitude, longitude
-            )
+            if demo_mode:
+                try:
+                    result = _demo_weather(latitude, longitude, scenario)
+                except ValueError as exc:
+                    raise WeatherServiceError(422, str(exc)) from exc
+            else:
+                result = await _fetch_weather_uncached(latitude, longitude)
 
         except WeatherServiceError as exc:
             if exc.status_code == 429:

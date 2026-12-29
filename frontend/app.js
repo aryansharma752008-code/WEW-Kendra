@@ -30,7 +30,7 @@ const iconPaths = {
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/>'
 };
 const icon = (name, cls = '') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${iconPaths[name] || iconPaths.activity}</svg>`;
-const assistantIntroText = 'Gemini assistant is connected to the WEW Kendra backend. Ask a question to begin.';
+const assistantIntroText = 'Ask a question to use the WEW Kendra backend assistant. A Gemini key is required for generated replies.';
 const initialState = {
   view: 'overview',
   profile: { name: 'Aarav Sharma', email: 'aarav.demo@example.com', phone: '', emergency: '', language: 'en', city: 'Guwahati' },
@@ -53,16 +53,22 @@ const initialState = {
   selectedLocation: null,
   liveWeather: null,
   weatherStatus: 'demo',
+  scenario: 'moderate-rainfall',
   weatherError: '',
   locationSearch: { query: '', status: 'idle', results: [], error: '' },
   warningBundle: null
 };
+let agentCatalog = [];
+let agentCatalogError = '';
+const agentBusy = new Set();
+const agentOutputs = {};
+const agentPayloads = {};
+const agentHistories = {};
+let workflowBusy = false;
+let workflowOutput = null;
 initialState.chat = [{ role: 'system', text: assistantIntroText }];
 const storageKey = 'wew-kendra-demo-v1';
-const BACKEND_API_BASE = window.WEW_KENDRA_API_BASE ||
-    (["localhost", "127.0.0.1"].includes(window.location.hostname)
-        ? `http://${window.location.hostname}:8006`
-        : "https://wew-kendra.onrender.com");
+const BACKEND_API_BASE = window.WEW_KENDRA_API_BASE || "";
 const API_BASE = BACKEND_API_BASE;
 const CHAT_API_BASE = BACKEND_API_BASE;
 function loadState() {
@@ -89,6 +95,7 @@ let authMode = 'login';
 let authMessage = '';
 let authBusy = false;
 let myReports = [];
+let savedLocations = [];
 let nearbyGroups = [];
 let reportMessage = '';
 let reportBusy = false;
@@ -106,6 +113,28 @@ async function loadMyReports() {
     else reportMessage = 'Unable to load your reports.';
   } catch { reportMessage = 'Unable to load your reports.'; }
   if (state.view === 'report') render();
+}
+async function loadSavedLocations() {
+  if (!authToken) { savedLocations = []; return; }
+  try {
+    const response = await fetch(`${BACKEND_API_BASE}/api/profile/locations`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    const body = await response.json().catch(() => ({}));
+    if (response.status === 401) {
+      authToken = null;
+      authUser = null;
+      savedLocations = [];
+      authMessage = 'Your session expired. Please sign in again.';
+    } else if (response.ok && Array.isArray(body)) {
+      savedLocations = body;
+    } else {
+      throw new Error(body.detail || `Unable to load saved locations (${response.status}).`);
+    }
+  } catch (error) {
+    authMessage = error.message || 'Unable to load saved locations.';
+  }
+  if (state.view === 'profile') render();
 }
 async function loadNearby() {
   const location = state.selectedLocation;
@@ -126,8 +155,8 @@ const t = key => strings[state.profile.language]?.[key] || strings.en[key] || ke
 const navItems = [
   { id: 'overview', icon: 'home', label: 'overview' }, { id: 'map', icon: 'map', label: 'map' },
   { id: 'alerts', icon: 'bell', label: 'alerts' }, { id: 'report', icon: 'report', label: 'report' },
-  { id: 'assistant', icon: 'chat', label: 'assistant' }, { id: 'profile', icon: 'user', label: 'profile' },
-  { id: 'admin', icon: 'admin', label: 'admin' }
+  { id: 'assistant', icon: 'chat', label: 'assistant' }, { id: 'agents', icon: 'activity', label: 'agents' },
+  { id: 'profile', icon: 'user', label: 'profile' }, { id: 'admin', icon: 'admin', label: 'admin' }
 ];
 const agents = [
   ['user','Citizen profile','Locations & preferences'], ['chat','Citizen assistant','Guidance & agent routing'],
@@ -141,6 +170,10 @@ const cities = {
   Delhi: { area: 'NCT Delhi', lat: 28.6139, lon: 77.209, bbox: '77.16,28.58,77.26,28.66', rain: '4 mm', temp: '34°', risk: 'Low' },
   Chennai: { area: 'Tamil Nadu', lat: 13.0827, lon: 80.2707, bbox: '80.22,13.04,80.33,13.13', rain: '22 mm', temp: '30°', risk: 'Watch' }
 };
+if (!state.selectedLocation) {
+  state.selectedLocation = locationRecord({ name: 'Guwahati', state: 'Assam', latitude: 26.1445, longitude: 91.7362 });
+  state.activeCity = 'Guwahati';
+}
 const bboxFor = (lat, lon) => `${(lon - 0.055).toFixed(4)},${(lat - 0.045).toFixed(4)},${(lon + 0.055).toFixed(4)},${(lat + 0.045).toFixed(4)}`;
 function currentCity() {
   if (!state.selectedLocation) return cities[state.activeCity] || cities.Guwahati;
@@ -151,7 +184,7 @@ function currentCity() {
     bbox: bboxFor(state.selectedLocation.latitude, state.selectedLocation.longitude),
     rain: 'Unavailable',
     temp: 'Unavailable',
-    risk: state.weatherStatus === 'live' ? (state.warningBundle?.risk_assessment?.risk_category || 'Insufficient Data') : state.weatherStatus === 'loading' ? 'Loading' : 'Unavailable'
+    risk: state.weatherStatus === 'demo' ? (state.warningBundle?.risk_assessment?.risk_category || 'Loading') : state.weatherStatus === 'loading' ? 'Loading' : 'Unavailable'
   };
 }
 const initials = name => (name || 'Citizen').split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase();
@@ -170,7 +203,7 @@ let searchTimer;
 let searchController;
 let weatherController;
 let weatherRequestId = 0;
-function liveCurrent() { return state.weatherStatus === 'live' ? state.liveWeather?.measurements?.current : null; }
+function liveCurrent() { return state.weatherStatus === 'demo' ? state.liveWeather?.measurements?.current : null; }
 function liveUnits() { return state.liveWeather?.units?.current || {}; }
 function formatMeasurement(value, unit = '') {
   if (typeof value !== 'number' || !Number.isFinite(value)) return 'Unavailable';
@@ -239,7 +272,7 @@ async function loadWeather(location) {
   persist();
   render();
   try {
-    const response = await fetch(`${API_BASE}/api/warnings/assessment?latitude=${encodeURIComponent(location.latitude)}&longitude=${encodeURIComponent(location.longitude)}`, { signal: weatherController.signal });
+    const response = await fetch(`${API_BASE}/api/warnings/assessment?latitude=${encodeURIComponent(location.latitude)}&longitude=${encodeURIComponent(location.longitude)}&scenario=${encodeURIComponent(state.scenario)}`, { signal: weatherController.signal });
     const bundle = await response.json().catch(() => ({}));
     const payload = bundle.weather;
     if (!response.ok) throw new Error(bundle.detail || `Forecast request failed (${response.status}).`);
@@ -249,7 +282,7 @@ async function loadWeather(location) {
     if (requestId !== weatherRequestId) return;
     state.liveWeather = payload;
     state.warningBundle = bundle;
-    state.weatherStatus = 'live';
+    state.weatherStatus = 'demo';
     state.weatherError = '';
     persist();
     render();
@@ -257,7 +290,7 @@ async function loadWeather(location) {
     if (error.name === 'AbortError' || requestId !== weatherRequestId) return;
     state.liveWeather = null;
     state.weatherStatus = 'error';
-    state.weatherError = 'Live weather is unavailable for this location right now.';
+    state.weatherError = 'Synthetic demo data could not be loaded from the backend.';
     persist();
     render();
   }
@@ -294,7 +327,6 @@ function heading(kicker, title, subtitle, action = '') {
   return `<div class="page-heading"><div><div class="eyebrow">${kicker}</div><h1>${title}</h1><p class="subtitle">${subtitle}</p></div>${action}</div>`;
 }
 function statCard(label, value, note, glyph, color = '') {
-  if (label === 'DEMO RAINFALL') { label = 'CURRENT PRECIPITATION'; value = 'Select location'; note = 'Live forecast only'; }
   if (label === 'WEATHER STATUS' && !state.selectedLocation) { value = 'Insufficient Data'; note = 'Select a location'; }
   if (label === t('tracked')) { value = authToken ? myReports.length : 'Sign in'; note = authToken ? 'Your submitted reports' : 'To view your reports'; }
   return `<article class="card stat-card"><div><div class="stat-label">${label}</div><div class="stat-value">${value}</div><div class="stat-note">${note}</div></div><span class="stat-icon ${color}">${icon(glyph)}</span></article>`;
@@ -312,13 +344,13 @@ function chartCard() {
     </svg></section>`;
 }
 function demoNote() {
-  return `<div class="demo-banner">${icon('activity')} &nbsp;${t('demoNote')}. Platform alerts, reports and risk indicators remain demo data. Weather becomes live only after you select a location.</div>`;
+  return `<div class="demo-banner">${icon('activity')} &nbsp;${t('demoNote')}. Weather, forecasts, scenarios, and risk are locally generated synthetic examples, never live or official information.</div>`;
 }
 function chartCard() {
-  const liveHourly = state.weatherStatus === 'live' ? state.liveWeather?.measurements?.hourly : null;
+  const liveHourly = state.weatherStatus === 'demo' ? state.liveWeather?.measurements?.hourly : null;
   const selected = Boolean(state.selectedLocation);
-  if (!selected && !liveHourly) return `<section class="card chart-card"><div class="chart-head"><div><h3>Rainfall outlook</h3><p>Select a location to view the actual hourly forecast.</p></div></div></section>`;
-  if (selected && !liveHourly) return `<section class="card chart-card"><div class="chart-head"><div><h3>Rainfall outlook</h3><p>${escapeHTML(state.weatherError || 'Loading live Open-Meteo forecast...')}</p></div></div><div class="weather-empty">${icon('rain')} Live forecast will appear here when available.</div></section>`;
+  if (!selected && !liveHourly) return `<section class="card chart-card"><div class="chart-head"><div><h3>Rainfall outlook</h3><p>Select a catalog location to view its synthetic forecast.</p></div></div></section>`;
+  if (selected && !liveHourly) return `<section class="card chart-card"><div class="chart-head"><div><h3>Rainfall outlook</h3><p>${escapeHTML(state.weatherError || 'Loading synthetic demo forecast...')}</p></div></div><div class="weather-empty">${icon('rain')} Demo forecast will appear here when available.</div></section>`;
   const values = liveHourly?.precipitation || [3, 5, 4, 7, 6, 9, 8, 11, 10, 14, 12, 16, 13, 15, 18, 16, 19, 17, 14, 12, 9, 7, 5, 4];
   const labels = liveHourly?.timestamps || ['Now', '12 PM', '2 PM', '4 PM', '6 PM', '8 PM'];
   const max = Math.max(1, ...values.map(value => Number(value) || 0));
@@ -326,16 +358,16 @@ function chartCard() {
   const line = points.map(([x, y], index) => `${index ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ');
   const area = `${line} V131 H40Z`;
   const labelIndexes = values.length > 6 ? [0, 6, 12, 18, 23] : values.map((_, index) => index);
-  return `<section class="card chart-card"><div class="chart-head"><div><h3>Rainfall outlook</h3><p>${liveHourly ? 'Live Open-Meteo forecast · mm' : 'Illustrative demo series · mm/hour'}</p></div><div class="chart-legend"><span class="legend-key"><i class="legend-dot"></i>${liveHourly ? 'Live forecast' : 'Demo sample'}</span></div></div>
-    <svg class="rain-chart" viewBox="0 0 560 165" preserveAspectRatio="none" role="img" aria-label="${liveHourly ? 'Live hourly precipitation forecast' : 'Illustrative rainfall chart using demo values'}"><defs><linearGradient id="rainFillLive" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#65b99a" stop-opacity=".24"/><stop offset="1" stop-color="#65b99a" stop-opacity=".01"/></linearGradient></defs><path class="chart-grid" d="M36 20H550M36 57H550M36 94H550M36 131H550"/><text class="chart-label" x="3" y="23">${max.toFixed(0)}</text><text class="chart-label" x="3" y="60">${(max * .67).toFixed(0)}</text><text class="chart-label" x="3" y="97">${(max * .33).toFixed(0)}</text><text class="chart-label" x="10" y="134">0</text><path class="chart-area" fill="url(#rainFillLive)" d="${area}"/><path class="chart-line" d="${line}"/>${labelIndexes.map(index => `<text class="chart-label" x="${points[index][0].toFixed(1)}" y="153">${escapeHTML(String(labels[index] || '').replace(/T.*/, '').slice(-5))}</text>`).join('')}</svg></section>`;
+  return `<section class="card chart-card"><div class="chart-head"><div><h3>Rainfall outlook</h3><p>Synthetic ${escapeHTML(state.scenario)} forecast · mm/hour</p></div><div class="chart-legend"><span class="legend-key"><i class="legend-dot"></i>Demo forecast</span></div></div>
+    <svg class="rain-chart" viewBox="0 0 560 165" preserveAspectRatio="none" role="img" aria-label="Synthetic demonstration rainfall forecast"><defs><linearGradient id="rainFillLive" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#65b99a" stop-opacity=".24"/><stop offset="1" stop-color="#65b99a" stop-opacity=".01"/></linearGradient></defs><path class="chart-grid" d="M36 20H550M36 57H550M36 94H550M36 131H550"/><text class="chart-label" x="3" y="23">${max.toFixed(0)}</text><text class="chart-label" x="3" y="60">${(max * .67).toFixed(0)}</text><text class="chart-label" x="3" y="97">${(max * .33).toFixed(0)}</text><text class="chart-label" x="10" y="134">0</text><path class="chart-area" fill="url(#rainFillLive)" d="${area}"/><path class="chart-line" d="${line}"/>${labelIndexes.map(index => `<text class="chart-label" x="${points[index][0].toFixed(1)}" y="153">${escapeHTML(String(labels[index] || '').replace(/T.*/, '').slice(-5))}</text>`).join('')}</svg></section>`;
 }
 function liveWeatherCard() {
   if (!state.selectedLocation) return '';
   const current = liveCurrent();
   const units = liveUnits();
   const timestamp = state.liveWeather?.measurements?.current?.timestamp;
-  const status = state.weatherStatus === 'live' ? `Live Open-Meteo data · ${timestamp || 'current observation'}` : state.weatherStatus === 'loading' ? 'Loading live weather...' : state.weatherError || 'Live weather unavailable';
-  return `<section class="card live-weather-card"><div class="section-row"><div><h2>Live weather · ${escapeHTML(state.selectedLocation.name)}</h2><p class="weather-source">${escapeHTML(status)}</p></div><span class="badge ${state.weatherStatus === 'live' ? 'green' : 'gray'}">${state.weatherStatus === 'live' ? 'LIVE' : 'STATUS'}</span></div><div class="weather-readings"><div><span>Temperature</span><strong>${formatMeasurement(current?.temperature, units.temperature)}</strong></div><div><span>Humidity</span><strong>${formatMeasurement(current?.relative_humidity, units.relative_humidity)}</strong></div><div><span>Precipitation</span><strong>${formatMeasurement(current?.precipitation, units.precipitation)}</strong></div><div><span>Rain</span><strong>${formatMeasurement(current?.rain, units.rain)}</strong></div><div><span>Wind speed</span><strong>${formatMeasurement(current?.wind_speed, units.wind_speed)}</strong></div></div><p class="weather-attribution">Source: Open-Meteo Forecast API. This is weather forecast data, not an official IMD observation or flood-risk assessment.</p></section>`;
+  const status = state.weatherStatus === 'demo' ? `Synthetic demo profile · generated ${timestamp || 'now'}` : state.weatherStatus === 'loading' ? 'Loading synthetic demo data...' : state.weatherError || 'Demo data unavailable';
+  return `<section class="card live-weather-card"><div class="section-row"><div><h2>Demo weather · ${escapeHTML(state.selectedLocation.name)}</h2><p class="weather-source">${escapeHTML(status)}</p></div><span class="badge ${state.weatherStatus === 'demo' ? 'amber' : 'gray'}">${state.weatherStatus === 'demo' ? 'DEMO DATA' : 'STATUS'}</span></div><div class="weather-readings"><div><span>Temperature</span><strong>${formatMeasurement(current?.temperature, units.temperature)}</strong></div><div><span>Humidity</span><strong>${formatMeasurement(current?.relative_humidity, units.relative_humidity)}</strong></div><div><span>Precipitation</span><strong>${formatMeasurement(current?.precipitation, units.precipitation)}</strong></div><div><span>Rain</span><strong>${formatMeasurement(current?.rain, units.rain)}</strong></div><div><span>Wind speed</span><strong>${formatMeasurement(current?.wind_speed, units.wind_speed)}</strong></div></div><p class="weather-attribution">Source: WEW Kendra seeded synthetic dataset. Not real-time, official, or suitable for emergency decisions.</p></section>`;
 }
 function mapFrame(city = currentCity(), wide = false) {
   const [west, south, east, north] = city.bbox.split(',').map(Number);
@@ -363,8 +395,8 @@ function overview() {
   return `${heading(`${t('greeting')}, ${escapeHTML((state.profile.name || 'citizen').split(' ')[0])}`, t('dashboard'), `Here’s a demo snapshot for ${escapeHTML(state.activeCity)}. Check official local advisories before travelling.`)}
     <section class="hero"><div class="hero-content"><div class="hero-kicker">WEW KENDRA · COMMUNITY PREPAREDNESS</div><h2>${t('ready')}</h2><p>Understand local risks, share a community report and find practical preparedness guidance — all in one place.</p><button class="btn" data-view="report">${icon('plus')} Report a local issue</button></div><svg class="hero-orb" viewBox="0 0 150 150" fill="none" aria-hidden="true"><circle cx="76" cy="76" r="55" stroke="#fff" stroke-opacity=".5"/><circle cx="76" cy="76" r="40" stroke="#fff" stroke-opacity=".3"/><path d="M76 35C66 52 49 69 49 88a27 27 0 0 0 54 0c0-19-17-36-27-53Z" fill="#fff" fill-opacity=".16" stroke="#fff" stroke-opacity=".8" stroke-width="2"/><path d="M63 91c3 7 9 11 17 11" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-opacity=".8"/></svg></section>
     <form id="search-form" class="home-search card" role="search"><div class="search-input-wrap">${icon('search')}<input name="query" aria-label="Search Indian locations" placeholder="Search an Indian city, town or district..." autocomplete="off" required/><button class="btn" type="submit">Search</button></div>${locationSuggestions()}<div class="search-hints"><span>Try:</span><button type="button" data-search="waterlogging report">Waterlogging report</button><button type="button" data-search="today alerts">Today's alerts</button><button type="button" data-search="Guwahati map">Guwahati map</button><button type="button" data-search="preparedness kit">Preparedness kit</button></div></form>
-    <div class="grid stats-grid">${statCard(state.weatherStatus === 'live' ? 'LIVE PRECIPITATION' : 'DEMO RAINFALL', state.weatherStatus === 'live' ? formatMeasurement(liveCurrent()?.precipitation, liveUnits().precipitation) : currentCity().rain, state.weatherStatus === 'live' ? 'Current Open-Meteo reading' : 'Illustrative today total', 'rain', 'blue')}${statCard('WEATHER STATUS', state.selectedLocation ? currentCity().risk : currentCity().risk, state.weatherStatus === 'live' ? 'Live weather only' : state.selectedLocation ? 'No live reading' : 'Not an official forecast', 'activity', 'amber')}${statCard(t('tracked'), state.complaints.length, 'Reports saved in this browser', 'report')}${statCard(t('locations'), state.locations.length, 'Saved on this device', 'pin', 'red')}</div>
-    ${demoNote()}${liveWeatherCard()}
+    <div class="grid stats-grid">${statCard('DEMO RAINFALL', formatMeasurement(liveCurrent()?.precipitation, liveUnits().precipitation), 'Synthetic current precipitation', 'rain', 'blue')}${statCard('WEATHER STATUS', currentCity().risk, 'Synthetic demonstration estimate', 'activity', 'amber')}${statCard(t('tracked'), authToken ? myReports.length : 'Sign in', authToken ? 'Backend-submitted reports' : 'To view your reports', 'report')}${statCard(t('locations'), state.locations.length, 'Saved on this device', 'pin', 'red')}</div>
+    ${demoNote()}${liveWeatherCard()}<section class="card scenario-card"><label for="scenario-select">DEMO SCENARIO</label><select id="scenario-select" data-change="scenario" aria-label="Select demonstration scenario">${[['normal','Normal weather'],['light-rainfall','Light rainfall'],['moderate-rainfall','Moderate rainfall'],['heavy-rainfall','Heavy rainfall'],['extreme-rainfall','Extreme rainfall'],['urban-waterlogging','Urban waterlogging'],['drainage-blockage','Drainage blockage'],['river-overflow','River overflow'],['flash-flood','Flash flood'],['widespread-flooding','Widespread flooding'],['road-closure','Road closure'],['emergency-evacuation','Emergency evacuation'],['post-flood-recovery','Post-flood recovery']].map(([value,label]) => `<option value="${value}" ${state.scenario === value ? 'selected' : ''}>${label}</option>`).join('')}</select><p class="field-help">Changing this updates synthetic weather and risk results only.</p></section>
     <div class="grid two-col" style="margin-top:16px"><div><div class="section-row"><h2>Recent community updates</h2><button class="section-link" data-view="alerts">${t('allAlerts')} →</button></div><section class="card"><div class="alert-list">${alerts.map(item => `<article class="alert-item"><i class="alert-bullet ${item.severity === 'Watch' ? 'red' : item.severity === 'Tip' ? 'green' : ''}"></i><div class="alert-copy"><strong>${escapeHTML(item.title)}</strong><p>${escapeHTML(item.message)}</p><span class="badge alert-badge ${item.severity === 'Watch' ? 'red' : item.severity === 'Tip' ? 'green' : ''}">${escapeHTML(item.severity)} · DEMO</span></div><span class="alert-time">${escapeHTML(item.time)}</span></article>`).join('')}</div></section>${chartCard()}</div>
       <div><div class="section-row"><h2>Local risk map</h2>${cityPicker()}</div>${mapCard()}<section class="card agent-status-card"><div class="section-row"><h2>AI support team</h2><button class="section-link" data-view="assistant">Ask assistant →</button></div><div class="mini-agent-grid">${agents.slice(0, 4).map(([glyph,name,desc]) => `<div class="agent-chip"><span class="agent-chip-icon">${icon(glyph)}</span><div><strong>${name}</strong><span>Demo tools · rules-based</span></div><i class="agent-status"></i></div>`).join('')}</div></section></div></div>`;
 }
@@ -388,9 +420,9 @@ function complaintItem(item, admin = false) {
 }
 function assistantPage() {
   return `${heading('CENTRAL MULTI-AGENT DEMO',t('assistant'),'Ask a question to see how a simple local router directs requests to relevant support agents.')}
-    <div class="demo-banner">No Gemini/Gemma model, live agent service, camera feed, or external tools are connected. This assistant uses local demo rules and fixed safety guidance.</div>
+    <div class="demo-banner">AI-generated replies require a configured backend Gemini API key. Deterministic agents are available from the AI Agents page.</div>
     <div class="grid two-col" style="margin-top:15px"><section class="card"><div class="section-row"><h2>Citizen chat</h2><span class="badge green">Local demo</span></div><div class="chat-window" id="chat-window">${state.chat.map(message => `<div class="chat-message ${message.role === 'user' ? 'user' : ''}"><small>${message.role === 'user' ? 'YOU' : 'DEMO ASSISTANT · ROUTED LOCALLY'}</small>${escapeHTML(message.text)}</div>`).join('')}</div><form id="chat-form" class="chat-compose"><button class="top-icon" type="button" data-action="voice" aria-label="Use voice input">${icon('mic')}</button><input name="message" aria-label="Your question" placeholder="Ask about alerts, preparedness or reporting…" autocomplete="off" required/><button class="btn" type="submit" aria-label="Send message">${icon('send')}</button></form><p class="field-help" style="margin-top:9px">Voice input uses your browser's speech recognition, if available, only after you press the microphone button.</p></section>
-      <div><section class="card"><div class="section-row"><h2>Specialist agents</h2><span class="badge">8 demo roles</span></div><div class="agent-list">${agents.map(([glyph,name,desc]) => `<div class="agent-row"><span class="agent-chip-icon">${icon(glyph)}</span><div><strong>${name}</strong><small>${desc}</small></div><span class="online">Demo</span></div>`).join('')}</div></section><div class="demo-banner" style="margin-top:14px">Medical guidance is general only and never replaces advice from qualified medical professionals.</div></div></div>`;
+      <div><section class="card"><div class="section-row"><h2>Independent agents</h2><span class="badge">15 agents</span></div><div class="agent-list">${agents.map(([glyph,name,desc]) => `<div class="agent-row"><span class="agent-chip-icon">${icon(glyph)}</span><div><strong>${name}</strong><small>${desc}</small></div><span class="online">Backend</span></div>`).join('')}</div><button class="section-link" data-view="agents">Open independent agent dashboard →</button></section><div class="demo-banner" style="margin-top:14px">Medical guidance is general only and never replaces advice from qualified medical professionals.</div></div></div>`;
 }
 function assistantPage() {
   const messages = state.chat.map(message => {
@@ -401,9 +433,9 @@ function assistantPage() {
   const loading = state.chatSending ? '<div class="chat-message assistant-loading"><small>GEMINI ASSISTANT</small><span class="loading-dots">Generating a response...</span></div>' : '';
   const error = state.chatError ? `<div class="chat-error" role="alert">${escapeHTML(state.chatError)}</div>` : '';
   return `${heading('AI ASSISTANT',t('assistant'),'Ask the Gemini-powered WEW Kendra assistant about weather, rainfall risk, preparedness, or waterlogging awareness.')}
-    <div class="demo-banner">Connected to the backend Gemini assistant. Weather and rainfall-risk answers use verified backend context when coordinates are supplied.</div>
+    <div class="demo-banner">This chat uses the backend Gemini provider. Set GEMINI_API_KEY on the server for generated replies; without it, the API reports a configuration error.</div>
     <div class="grid two-col" style="margin-top:15px"><section class="card"><div class="section-row"><h2>Citizen chat</h2><span class="badge green">Gemini backend</span></div><div class="chat-window" id="chat-window">${messages}${loading}${error}</div><form id="chat-form" class="chat-compose"><button class="top-icon" type="button" data-action="voice" aria-label="Use voice input" ${state.chatSending ? 'disabled' : ''}>${icon('mic')}</button><input name="message" aria-label="Your question" placeholder="Ask about weather, rainfall risk or preparedness..." autocomplete="off" required ${state.chatSending ? 'disabled' : ''}/><button class="btn" type="submit" aria-label="Send message" ${state.chatSending ? 'disabled' : ''}>${icon('send')}</button></form><p class="field-help" style="margin-top:9px">Responses come from the backend Gemini service. No API key is sent to the browser.</p></section>
-      <div><section class="card"><div class="section-row"><h2>Specialist agents</h2><span class="badge">8 roles</span></div><div class="agent-list">${agents.map(([glyph,name,desc]) => `<div class="agent-row"><span class="agent-chip-icon">${icon(glyph)}</span><div><strong>${name}</strong><small>${desc}</small></div><span class="online">Preview</span></div>`).join('')}</div></section><div class="demo-banner" style="margin-top:14px">Medical guidance is general only and never replaces advice from qualified medical professionals.</div></div></div>`;
+      <div><section class="card"><div class="section-row"><h2>Independent agents</h2><span class="badge">15 agents</span></div><div class="agent-list">${agents.map(([glyph,name,desc]) => `<div class="agent-row"><span class="agent-chip-icon">${icon(glyph)}</span><div><strong>${name}</strong><small>${desc}</small></div><span class="online">Backend</span></div>`).join('')}</div><button class="section-link" data-view="agents">Open independent agent dashboard →</button></section><div class="demo-banner" style="margin-top:14px">Medical guidance is general only and never replaces advice from qualified medical professionals.</div></div></div>`;
 }
 function profilePage() {
   const profile = state.profile;
@@ -422,7 +454,10 @@ function authFormPage() {
 function authenticatedProfilePage() {
   const user = authUser;
   const created = user.created_at ? new Date(user.created_at).toLocaleString() : 'Unavailable';
-  return `${heading('CITIZEN ACCOUNT',t('profile'),'Manage your authenticated WEW Kendra citizen profile.')}${authMessage ? `<div class="auth-message" role="alert">${escapeHTML(authMessage)}</div>` : ''}<div class="grid two-col" style="margin-top:15px"><section class="card"><div class="profile-head"><span class="avatar">${escapeHTML(initials(user.full_name || user.email))}</span><div><h3>${escapeHTML(user.full_name || 'Citizen')}</h3><p>${escapeHTML(user.email)}</p></div><span class="badge green" style="margin-left:auto">Authenticated</span></div><form id="auth-profile-form" class="form-grid"><div class="field full"><label for="auth-profile-name">Full name</label><input id="auth-profile-name" name="full_name" maxlength="160" value="${escapeHTML(user.full_name || '')}" required/></div><div class="field full"><label for="auth-profile-email">Email</label><input id="auth-profile-email" name="email" type="email" maxlength="320" value="${escapeHTML(user.email)}" required/></div><div class="field"><label for="auth-profile-phone">Phone (optional)</label><input id="auth-profile-phone" name="phone" type="tel" maxlength="30" value="${escapeHTML(user.phone || '')}"/></div><div class="field"><label for="auth-profile-language">Preferred language</label><select id="auth-profile-language" name="preferred_language"><option value="en" ${user.preferred_language === 'en' ? 'selected' : ''}>English</option><option value="hi" ${user.preferred_language === 'hi' ? 'selected' : ''}>हिन्दी</option></select></div><div class="field full"><button class="btn" type="submit" ${authBusy ? 'disabled' : ''}>${authBusy ? 'Saving...' : 'Save profile'}</button></div></form><div class="profile-meta"><span>Account created</span><strong>${escapeHTML(created)}</strong></div><button class="btn btn-outline" style="margin-top:16px" data-action="auth-logout" ${authBusy ? 'disabled' : ''}>Sign out</button></section><section class="card"><div class="section-row"><h2>Account security</h2>${icon('shield')}</div><p class="subtitle">Your session token is kept in memory only. Refreshing the page requires you to sign in again.</p><p class="subtitle" style="margin-top:12px">Account status: <strong>${escapeHTML(user.account_status || 'active')}</strong></p></section></div>`;
+  const locations = savedLocations.length
+    ? savedLocations.map(location => `<div class="saved-location">${icon('pin')}<div><strong>${escapeHTML(location.name)}</strong><small>${escapeHTML([location.district, location.state].filter(Boolean).join(', ') || 'Saved location')} · ${Number(location.latitude).toFixed(4)}, ${Number(location.longitude).toFixed(4)}</small></div><button data-action="use-saved-location" data-id="${location.id}">View</button><button data-action="delete-saved-location" data-id="${location.id}" aria-label="Delete ${escapeHTML(location.name)}">Delete</button></div>`).join('')
+    : '<div class="empty-state">No saved locations yet.</div>';
+  return `${heading('CITIZEN ACCOUNT',t('profile'),'Manage your authenticated WEW Kendra citizen profile.')}${authMessage ? `<div class="auth-message" role="alert">${escapeHTML(authMessage)}</div>` : ''}<div class="grid two-col" style="margin-top:15px"><section class="card"><div class="profile-head"><span class="avatar">${escapeHTML(initials(user.full_name || user.email))}</span><div><h3>${escapeHTML(user.full_name || 'Citizen')}</h3><p>${escapeHTML(user.email)}</p></div><span class="badge green" style="margin-left:auto">Authenticated</span></div><form id="auth-profile-form" class="form-grid"><div class="field full"><label for="auth-profile-name">Full name</label><input id="auth-profile-name" name="full_name" maxlength="160" value="${escapeHTML(user.full_name || '')}" required/></div><div class="field full"><label for="auth-profile-email">Email</label><input id="auth-profile-email" name="email" type="email" maxlength="320" value="${escapeHTML(user.email)}" required/></div><div class="field"><label for="auth-profile-phone">Phone (optional)</label><input id="auth-profile-phone" name="phone" type="tel" maxlength="30" value="${escapeHTML(user.phone || '')}"/></div><div class="field"><label for="auth-profile-language">Preferred language</label><select id="auth-profile-language" name="preferred_language"><option value="en" ${user.preferred_language === 'en' ? 'selected' : ''}>English</option><option value="hi" ${user.preferred_language === 'hi' ? 'selected' : ''}>हिन्दी</option></select></div><div class="field full"><button class="btn" type="submit" ${authBusy ? 'disabled' : ''}>${authBusy ? 'Saving...' : 'Save profile'}</button></div></form><div class="profile-meta"><span>Account created</span><strong>${escapeHTML(created)}</strong></div><button class="btn btn-outline" style="margin-top:16px" data-action="auth-logout" ${authBusy ? 'disabled' : ''}>Sign out</button></section><section class="card"><div class="section-row"><h2>Account security</h2>${icon('shield')}</div><p class="subtitle">Your session token is kept in memory only. Refreshing the page requires you to sign in again.</p><p class="subtitle" style="margin-top:12px">Account status: <strong>${escapeHTML(user.account_status || 'active')}</strong></p><form id="change-password-form" class="form-grid" style="margin-top:14px"><div class="field"><label for="current-password">Current password</label><input id="current-password" name="current_password" type="password" maxlength="128" autocomplete="current-password" required/></div><div class="field"><label for="new-password">New password</label><input id="new-password" name="new_password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required/><span class="field-help">At least 12 characters with uppercase, lowercase, and a digit.</span></div><div class="field full"><button class="btn btn-outline" type="submit" ${authBusy ? 'disabled' : ''}>${authBusy ? 'Updating...' : 'Change password'}</button></div></form><div class="section-row" style="margin-top:20px"><h2>Saved locations</h2><span class="badge gray">${savedLocations.length}/20</span></div>${locations}<form id="saved-location-form" class="form-grid" style="margin-top:14px"><div class="field"><label for="saved-city">Demo city</label><select id="saved-city" name="city">${Object.keys(cities).map(city => `<option>${city}</option>`).join('')}</select></div><div class="field"><label for="saved-location-name">Location name</label><input id="saved-location-name" name="name" maxlength="200" required placeholder="e.g. Home"/></div><div class="field full"><button class="btn btn-soft" type="submit" ${savedLocations.length >= 20 ? 'disabled' : ''}>${icon('plus')} Save location</button></div></form></section></div>`;
 }
 function profilePage() {
   return authToken && authUser ? authenticatedProfilePage() : authFormPage();
@@ -436,24 +471,26 @@ function sidebar() {
     <div class="side-bottom"><div class="safety-card"><div class="safety-icon">${icon('shield')}</div><strong>${t('help')}</strong><p>${t('helpText')}</p></div><div class="side-user"><span class="avatar">${escapeHTML(initials(displayName))}</span><span><span class="user-name">${escapeHTML(displayName)}</span><span class="user-place">${displayPlace}</span></span></div></div></aside>`;
 }
 function adminPage() {
-  return `${heading('DEMO OPERATIONS',t('admin'),'A local preview of moderation and data-monitoring controls. Changes only affect this browser.')}${demoNote()}<div class="grid stats-grid" style="margin-top:15px">${statCard('DEMO USERS','128','Seeded illustrative count','users')}${statCard('OPEN REPORTS',state.complaints.filter(item => item.status !== 'Resolved').length,'Local demo reports','report','amber')}${statCard('NOTICES',state.notifications.length,'Local demo notices','bell','blue')}${statCard('DATA FEEDS','0 live','No live sensor connection','activity','red')}</div>
-    <div class="grid two-col"><section class="card"><div class="section-row"><h2>Complaint review queue</h2><span class="badge gray">Local demo</span></div><div class="table-wrap">${state.complaints.length ? state.complaints.map(item => complaintItem(item,true)).join('') : '<div class="empty-state">No reports in the queue.</div>'}</div></section>
-    <div><section class="card"><div class="section-row"><h2>Publish demo notice</h2>${icon('bell')}</div><form id="notice-form" class="form-grid"><div class="field full"><label for="notice-title">Notice title</label><input name="title" id="notice-title" maxlength="90" required placeholder="e.g. Community preparedness update"/></div><div class="field full"><label for="notice-message">Message</label><textarea name="message" id="notice-message" maxlength="300" required placeholder="Share a clearly labelled demo update."></textarea></div><div class="field"><label for="severity">Label</label><select name="severity" id="severity"><option>Info</option><option>Watch</option><option>Tip</option></select></div><div class="field" style="align-self:end"><button class="btn" type="submit">${icon('plus')} Add demo notice</button></div></form></section>
-    <section class="card" style="margin-top:14px"><div class="section-row"><h2>Data feed status</h2><span class="badge red">Offline</span></div><div class="data-bars"><div class="data-bar-row"><span>Rain gauges</span><div class="data-bar-track"><div class="data-bar-fill" style="width:0%;background:#c9d4ce"></div></div><span>0 live</span></div><div class="data-bar-row"><span>River gauges</span><div class="data-bar-track"><div class="data-bar-fill" style="width:0%;background:#c9d4ce"></div></div><span>0 live</span></div><div class="data-bar-row"><span>Risk model</span><div class="data-bar-track"><div class="data-bar-fill" style="width:0%;background:#c9d4ce"></div></div><span>Demo</span></div></div></section></div></div>`;
+  return `${heading('ADMIN ACCESS','Administrator dashboard','Administrative operations are not enabled for this account.')}${demoNote()}<section class="card" style="margin-top:14px"><h2>Restricted area</h2><p class="subtitle">Sign in with an account whose backend role is administrator. Demo-only browser state does not grant administrator permissions.</p></section>`;
 }
 function warningPanel() {
   const bundle = state.warningBundle;
   const assessment = bundle?.risk_assessment;
   const warnings = warningItems();
-  if (!state.selectedLocation) return `<section class="card warning-panel"><h2>Rainfall early-warning outlook</h2><p>Select an Indian location to load an actual forecast and provisional risk assessment.</p></section>`;
-  if (state.weatherStatus !== 'live' || !assessment) return `<section class="card warning-panel"><h2>Rainfall early-warning outlook</h2><p>${escapeHTML(state.weatherError || 'Loading forecast and risk indicators...')}</p></section>`;
+  if (!state.selectedLocation) return `<section class="card warning-panel"><h2>Synthetic demo risk outlook</h2><p>Select an Indian catalog location to load a hypothetical scenario estimate.</p></section>`;
+  if (state.weatherStatus !== 'demo' || !assessment) return `<section class="card warning-panel"><h2>Synthetic demo risk outlook</h2><p>${escapeHTML(state.weatherError || 'Loading synthetic scenario data...')}</p></section>`;
   const category = assessment.risk_category === 'insufficient_data' ? 'Insufficient Data' : assessment.risk_category;
   const windows = assessment.rainfall_accumulation || {};
   const totals = ['3h','6h','12h','24h'].map(window => `<div><span>Next ${window}</span><strong>${windows[window] ? formatMeasurement(windows[window].value, windows[window].unit) : 'Unavailable'}</strong></div>`).join('');
   const current = bundle.weather?.measurements?.current;
   const currentUnit = bundle.weather?.units?.current?.precipitation || 'mm';
-  const riskCards = ['Heavy rainfall', 'Urban waterlogging potential', 'Rainfall-related flood potential'].map(name => `<div><span>${name}</span><strong>${escapeHTML(category)}</strong><small>Rainfall-only indicator</small></div>`).join('');
-  return `<section class="card warning-panel ${warnings.length ? 'warning-active' : ''}"><div class="section-row"><div><h2>${warnings.length ? 'Provisional rainfall advisory' : 'Rainfall early-warning outlook'}</h2><p>Open-Meteo forecast · ${escapeHTML(state.activeCity)} · retrieved ${escapeHTML(bundle.weather?.retrieved_at || 'unknown')}</p></div><span class="badge ${warnings.length ? 'red' : 'green'}">${escapeHTML(category)}</span></div><div class="risk-indicators">${riskCards}</div><div class="weather-readings">${totals}<div><span>Current precipitation</span><strong>${formatMeasurement(current?.precipitation, currentUnit)}</strong></div></div><p class="subtitle" style="margin-top:14px">${escapeHTML(assessment.explanation || 'No risk classification available.')}</p><p class="subtitle" style="margin-top:8px">${escapeHTML((assessment.contributing_factors || []).join(' '))}</p><p class="weather-attribution">${escapeHTML(bundle.limitations)} Previous rainfall: ${escapeHTML(bundle.previous_rainfall_status)}</p>${warnings.length ? `<button class="section-link" data-view="alerts">View ${warnings.length} active advisories →</button>` : '<p class="weather-attribution">No active rainfall-based warnings. This does not mean the area is safe.</p>'}</section>`;
+  const environmental = bundle.weather?.demo_environment?.risk_assessment;
+  const riskCards = [
+    ['Rainfall-only indicator', category],
+    ['Synthetic combined risk', environmental?.risk_category || 'Unavailable'],
+    ['Waterlogging score', environmental ? `${environmental.waterlogging_risk_score}/100` : 'Unavailable']
+  ].map(([name, value]) => `<div><span>${name}</span><strong>${escapeHTML(value)}</strong><small>Hypothetical demo estimate</small></div>`).join('');
+  return `<section class="card warning-panel ${warnings.length ? 'warning-active' : ''}"><div class="section-row"><div><h2>${warnings.length ? 'DEMO scenario alert' : 'Synthetic demo risk outlook'}</h2><p>${escapeHTML(bundle.weather?.scenario?.name || state.scenario)} · ${escapeHTML(state.activeCity)} · generated ${escapeHTML(bundle.weather?.retrieved_at || 'unknown')}</p></div><span class="badge ${warnings.length ? 'amber' : 'green'}">${escapeHTML(category)} · DEMO</span></div><div class="risk-indicators">${riskCards}</div><div class="weather-readings">${totals}<div><span>Current precipitation</span><strong>${formatMeasurement(current?.precipitation, currentUnit)}</strong></div></div><p class="subtitle" style="margin-top:14px">${escapeHTML(assessment.explanation || 'No risk classification available.')}</p><p class="subtitle" style="margin-top:8px">${escapeHTML((assessment.contributing_factors || []).join(' '))}</p><p class="weather-attribution">Synthetic local data only. This is not a real-time forecast, official warning, or confirmation of safe conditions.</p>${warnings.length ? `<button class="section-link" data-view="alerts">View ${warnings.length} demo alerts →</button>` : '<p class="weather-attribution">No alerts were generated for this demo scenario. This does not mean the area is safe.</p>'}</section>`;
 }
 const previousOverview = overview;
 overview = function () {
@@ -473,6 +510,7 @@ mapCard = function (wide = false) {
 function renderLeafletMap() {
   const element = document.getElementById('interactive-map');
   if (!element) return;
+  if (leafletMap?.getContainer() === element) return;
   if (!window.L) { element.textContent = 'Map tiles are unavailable. Report details remain accessible in My Reports.'; return; }
   const city = currentCity();
   leafletMap = window.L.map(element).setView([city.lat, city.lon], 12);
@@ -492,7 +530,47 @@ reportPage = function () {
   const reportRows = myReports.map(report => `<article class="complaint-row"><div><span class="complaint-id">#${report.id} · ${escapeHTML(report.created_at)}</span><strong>${escapeHTML(categoryLabel(report.category))} · ${escapeHTML(report.city || '')}</strong><p>${escapeHTML(report.description)}</p></div><span class="badge">${escapeHTML(report.status.replaceAll('_',' '))}</span></article>`).join('');
   return `${heading('CITIZEN REPORTING',t('report'),'Share an observed water-related issue. New reports are unverified.')}${!authToken ? '<div class="demo-banner">Sign in through My profile to submit and track reports.</div>' : ''}<div class="grid two-col" style="margin-top:15px"><form id="citizen-report-form" class="card form-grid"><div class="field"><label>Category</label><select name="category" required>${reportCategories.map(category => `<option value="${category}">${categoryLabel(category)}</option>`).join('')}</select></div><div class="field"><label>Reported severity</label><select name="severity"><option value="low">Low</option><option value="moderate">Moderate</option><option value="high">High</option><option value="very_high">Very high</option></select></div><div class="field full"><label>Description</label><textarea name="description" required minlength="10" maxlength="2000" placeholder="Describe what you observed, without private address details"></textarea></div><div class="field"><label>State</label><input name="state" required maxlength="120" value="${escapeHTML(location?.state || '')}"/></div><div class="field"><label>District</label><input name="district" required maxlength="120" value="${escapeHTML(location?.district || '')}"/></div><div class="field"><label>City</label><input name="city" required maxlength="160" value="${escapeHTML(location?.name || '')}"/></div><div class="field"><label>Latitude</label><input name="latitude" type="number" step="any" min="-90" max="90" required value="${location?.latitude ?? ''}"/></div><div class="field"><label>Longitude</label><input name="longitude" type="number" step="any" min="-180" max="180" required value="${location?.longitude ?? ''}"/></div><div class="field full"><button class="btn btn-outline" type="button" data-action="report-geolocate">Use browser location</button><span class="field-help">Or select a city on the Home search and edit coordinates manually.</span></div><div class="field full"><button class="btn" type="submit" ${!authToken || reportBusy ? 'disabled' : ''}>${reportBusy ? 'Submitting...' : 'Submit report'}</button></div>${reportMessage ? `<p class="field full" role="status">${escapeHTML(reportMessage)}</p>` : ''}</form><section class="card"><div class="section-row"><h2>My reports</h2><span class="badge gray">${myReports.length}</span></div>${authToken ? (reportRows || '<div class="empty-state">No reports submitted yet.</div>') : '<div class="empty-state">Sign in to view your reports.</div>'}</section></div>`;
 };
-const pages = { overview, map: mapPage, alerts: alertsPage, report: reportPage, assistant: assistantPage, profile: profilePage, admin: adminPage };
+function agentsPage() {
+  const cards = agentCatalog.map(agent => {
+    const isBusy = agentBusy.has(agent.id);
+    const output = agentOutputs[agent.id];
+    const history = agentHistories[agent.id];
+    const payload = agentPayloads[agent.id] || JSON.stringify(agentInput(agent.id), null, 2);
+    const brainLabel = agent.brain?.configured
+      ? `Gemini brain configured · ${escapeHTML(agent.brain.model)}`
+      : 'Gemini key not configured · local specialist mode';
+    const properties = agent.input_schema?.properties || {};
+    const inputFields = Object.entries(properties).map(([name, schema]) =>
+      `<li><code>${escapeHTML(name)}</code>${schema.description ? ` — ${escapeHTML(schema.description)}` : ''}${agent.input_schema.required?.includes(name) ? ' (required)' : ''}</li>`
+    ).join('');
+    const imageUpload = agent.id === 'vision'
+      ? '<label for="agent-image-vision">Image for Gemini Vision</label><input id="agent-image-vision" type="file" accept="image/jpeg,image/png,image/webp" data-agent-image="vision"/><small>The image is sent to Gemini for analysis and is not saved by this app.</small>'
+      : '';
+    return `<article class="card agent-row"><span class="agent-chip-icon">${icon('activity')}</span>
+      <div><strong>${escapeHTML(agent.name)}</strong><small>${escapeHTML(agent.description)}</small>
+        <small>${escapeHTML(agent.status_note || agent.status)}</small><small>${brainLabel}</small>
+        <small>Tools: ${escapeHTML(agent.tools.join(', '))}</small>
+        <small>Runs ${agent.statistics?.total ?? 0} · success ${agent.statistics?.succeeded ?? 0} · failures ${agent.statistics?.failed ?? 0}</small>
+      </div>
+      <div class="agent-independent"><details><summary>Configure & run this agent alone</summary>
+        <ul class="agent-input-fields">${inputFields}</ul>
+        <form data-agent-form="${escapeHTML(agent.id)}">
+          ${imageUpload}
+          <label for="agent-input-${escapeHTML(agent.id)}">This agent's JSON input</label>
+          <textarea id="agent-input-${escapeHTML(agent.id)}" name="payload" rows="8" spellcheck="false" data-agent-payload="${escapeHTML(agent.id)}">${escapeHTML(payload)}</textarea>
+          <div class="agent-actions"><button class="btn btn-soft" type="submit" ${isBusy ? 'disabled' : ''}>${isBusy ? 'Running…' : `Run ${escapeHTML(agent.name)} only`}</button>
+            <button class="btn btn-outline" type="button" data-agent-history="${escapeHTML(agent.id)}">Execution history</button>
+          </div>
+        </form>
+      </details>
+      ${output ? `<section class="agent-run-output"><strong>Latest result</strong>${output.error ? `<p role="alert">${escapeHTML(output.error)}</p>` : `<pre class="agent-output">${escapeHTML(JSON.stringify(output.result, null, 2))}</pre>`}</section>` : ''}
+      ${history ? `<section class="agent-run-output"><strong>Recent redacted runs</strong><pre class="agent-output">${escapeHTML(JSON.stringify(history, null, 2))}</pre></section>` : ''}
+      </div></article>`;
+  }).join('');
+  const workflow = workflowOutput ? `<pre class="agent-output" role="status">${escapeHTML(JSON.stringify(workflowOutput, null, 2))}</pre>` : '';
+  return `${heading('INDEPENDENT SPECIALISTS','AI Agents & Command Center','Each specialist has its own input contract, execution button, output and history. Running one does not invoke the others.')}${demoNote()}${agentCatalogError ? `<div class="chat-error" role="alert">${escapeHTML(agentCatalogError)}</div>` : ''}<section class="card" style="margin-top:14px"><div class="section-row"><h2>Optional multi-agent workflow</h2><span class="badge">LangGraph</span></div><p class="subtitle">This separate workflow runs several selected specialists; individual agent runs above remain independent.</p><form id="workflow-form" class="chat-compose"><input name="message" minlength="2" maxlength="2000" placeholder="Ask a weather, risk, route, or emergency-preparedness question" required ${workflowBusy ? 'disabled' : ''}/><button class="btn" type="submit" ${workflowBusy ? 'disabled' : ''}>${workflowBusy ? 'Running…' : 'Run workflow'}</button></form>${workflow}</section><div class="agent-list" style="margin-top:14px">${cards || '<section class="card">Loading backend agent catalog…</section>'}</div>`;
+}
+const pages = { overview, map: mapPage, alerts: alertsPage, report: reportPage, assistant: assistantPage, agents: agentsPage, profile: profilePage, admin: adminPage };
 function render() {
   if (leafletMap) { leafletMap.remove(); leafletMap = null; }
   document.documentElement.lang = state.profile.language === 'hi' ? 'hi' : 'en';
@@ -509,7 +587,134 @@ function toast(message) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove('show'), 3000);
 }
-function setView(view) { state.view = view; persist(); render(); if (view === 'report') loadMyReports(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+function setView(view) {
+  if (view === 'admin' && authUser?.role !== 'administrator') {
+    toast('Admin access requires an authenticated administrator account.');
+    return;
+  }
+  state.view = view;
+  persist();
+  render();
+  if (view === 'report') loadMyReports();
+  if (view === 'profile' && authToken) loadSavedLocations();
+  if (view === 'agents') loadAgents();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+function loadAgents() {
+  fetch(`${API_BASE}/api/agents`)
+    .then(async response => {
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.detail || `Agent catalog request failed (${response.status}).`);
+      agentCatalog = Array.isArray(body.agents) ? body.agents : [];
+      agentCatalogError = '';
+    })
+    .catch(error => { agentCatalogError = error.message || 'Agent catalog unavailable.'; })
+    .finally(() => { if (state.view === 'agents') render(); });
+}
+function agentInput(agentId) {
+  const locationId = typeof state.selectedLocation?.id === 'string' ? state.selectedLocation.id : 'guwahati';
+  const shared = { city: state.activeCity, scenario: state.scenario };
+  const question = 'How should I prepare for the selected flood and waterlogging demo scenario?';
+  const inputs = {
+    'citizen-profile': { profile: {}, preferences: {}, saved_locations: [state.activeCity] },
+    'user-guide': { question: 'How do I find local risk and preparedness guidance?' },
+    assistant: { message: 'What is the current weather and flood risk?', location_id: locationId, scenario: state.scenario },
+    weather: shared,
+    'flood-prediction': shared,
+    'analytics-recovery': { reports: [], location: state.activeCity },
+    'medical-help': { question, ...shared },
+    'report-verification': { report: { category: 'waterlogging', description: 'Demo report for agent self-check', latitude: state.selectedLocation.latitude, longitude: state.selectedLocation.longitude, created_at: new Date().toISOString() } },
+    'safe-route-planning': { location_id: locationId, scenario: state.scenario, destination: 'shelter' },
+    'risk-assessment': shared,
+    notification: { ...shared, notifications_enabled: true },
+    resources: { city: state.activeCity, category: null },
+    vision: { filename: 'select-an-image.png', content_type: 'image/png', size_bytes: 1 },
+    'citizen-chatbot': { message: 'How can I stay safe from floodwater?', language: state.profile.language },
+    'emergency-rescue': { request: question, location_id: locationId, scenario: state.scenario }
+  };
+  return inputs[agentId] || {};
+}
+async function setVisionImage(file) {
+  if (!file) return;
+  if (file.size < 1 || file.size > 5 * 1024 * 1024) {
+    agentOutputs.vision = { error: 'Choose an image no larger than 5 MiB.' };
+    render();
+    return;
+  }
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let binary = '';
+    for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+      binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + 0x8000, bytes.length)));
+    }
+    const payload = JSON.parse(agentPayloads.vision || JSON.stringify(agentInput('vision')));
+    payload.filename = file.name;
+    payload.content_type = file.type;
+    payload.size_bytes = file.size;
+    payload.image_base64 = btoa(binary);
+    agentPayloads.vision = JSON.stringify(payload, null, 2);
+    delete agentOutputs.vision;
+    render();
+  } catch (error) {
+    agentOutputs.vision = { error: error.message || 'Could not read the selected image.' };
+    render();
+  }
+}
+async function runAgent(agentId, payload) {
+  if (agentBusy.has(agentId)) return;
+  agentBusy.add(agentId);
+  render();
+  try {
+    const response = await fetch(`${API_BASE}/api/agents/${encodeURIComponent(agentId)}/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail || {});
+      throw new Error(detail || `Agent execution failed (${response.status}).`);
+    }
+    agentOutputs[agentId] = { result: body };
+  } catch (error) {
+    agentOutputs[agentId] = { error: error.message || 'Agent execution failed.' };
+  } finally {
+    agentBusy.delete(agentId);
+    loadAgents();
+    render();
+  }
+}
+async function loadAgentHistory(agentId) {
+  try {
+    const response = await fetch(`${API_BASE}/api/agents/${encodeURIComponent(agentId)}/history?limit=20`);
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.detail || `Could not load agent history (${response.status}).`);
+    agentHistories[agentId] = body.executions || [];
+  } catch (error) {
+    agentHistories[agentId] = { error: error.message || 'Could not load agent history.' };
+  }
+  render();
+}
+async function runWorkflow(message) {
+  workflowBusy = true;
+  workflowOutput = null;
+  render();
+  try {
+    const response = await fetch(`${API_BASE}/api/workflows/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message, location_id: state.selectedLocation?.id || 'guwahati', scenario: state.scenario, language: state.profile.language })
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(typeof body.detail === 'string' ? body.detail : `Workflow failed (${response.status}).`);
+    workflowOutput = body;
+  } catch (error) {
+    workflowOutput = { status: 'failed', error: error.message || 'Workflow failed.' };
+  } finally {
+    workflowBusy = false;
+    render();
+  }
+}
 function routeMessage(raw) {
   const text = raw.toLowerCase();
   if (/(medical|injur|hurt|doctor|health|medicine)/.test(text)) return 'Medical Help Agent';
@@ -574,6 +779,67 @@ async function submitAuthForm(form) {
     authBusy = false;
     persist();
     render();
+    if (authToken) {
+      loadSavedLocations();
+      loadMyReports();
+    }
+  }
+}
+async function saveAuthenticatedLocation(form) {
+  const data = new FormData(form);
+  const city = cities[String(data.get('city'))];
+  if (!authToken || !city) return;
+  authBusy = true;
+  authMessage = '';
+  render();
+  try {
+    const response = await fetch(`${BACKEND_API_BASE}/api/profile/locations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        name: String(data.get('name')).trim(),
+        state: city.area,
+        latitude: city.lat,
+        longitude: city.lon
+      })
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.detail || `Could not save location (${response.status}).`);
+    savedLocations.push(body);
+    authMessage = '';
+    toast(`${body.name} saved to your account.`);
+  } catch (error) {
+    authMessage = error.message || 'Could not save this location.';
+  } finally {
+    authBusy = false;
+    render();
+  }
+}
+async function changeAuthenticatedPassword(form) {
+  if (!authToken) return;
+  const payload = Object.fromEntries(new FormData(form).entries());
+  authBusy = true;
+  authMessage = '';
+  render();
+  try {
+    const response = await fetch(`${BACKEND_API_BASE}/api/auth/change-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify(payload)
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.detail || `Password update failed (${response.status}).`);
+    authToken = null;
+    authUser = null;
+    savedLocations = [];
+    myReports = [];
+    authMode = 'login';
+    authMessage = 'Password changed. Sign in again with your new password.';
+  } catch (error) {
+    authMessage = error.message || 'Password update failed.';
+  } finally {
+    authBusy = false;
+    render();
   }
 }
 async function logoutAuthenticatedUser() {
@@ -584,6 +850,8 @@ async function logoutAuthenticatedUser() {
   } finally {
     authToken = null;
     authUser = null;
+    savedLocations = [];
+    myReports = [];
     authBusy = false;
     authMode = 'login';
     authMessage = 'You have been signed out.';
@@ -591,8 +859,9 @@ async function logoutAuthenticatedUser() {
   }
 }
 document.addEventListener('click', event => {
-  const target = event.target.closest('[data-view],[data-action],[data-filter],[data-search],[data-location-index],[data-auth-mode]');
+  const target = event.target.closest('[data-view],[data-action],[data-filter],[data-search],[data-location-index],[data-auth-mode],[data-agent-history]');
   if (!target) return;
+  if (target.dataset.agentHistory) { loadAgentHistory(target.dataset.agentHistory); return; }
   if (target.dataset.view) { event.preventDefault(); setView(target.dataset.view); return; }
   if (target.dataset.filter) { state.notificationFilter = target.dataset.filter; render(); return; }
   if (target.dataset.search) { runSearch(target.dataset.search); return; }
@@ -611,6 +880,35 @@ document.addEventListener('click', event => {
   }
   if (action === 'remove-location') { const index = Number(target.dataset.index); if (index > 0) { state.locations.splice(index, 1); persist(); render(); toast('Saved location removed.'); } }
   if (action === 'auth') { state.auth = !state.auth; persist(); render(); toast(state.auth ? 'Local demo session started.' : 'Local demo session ended.'); }
+  if (action === 'use-saved-location') {
+    const location = savedLocations.find(item => item.id === Number(target.dataset.id));
+    if (location) selectLocation({
+      name: location.name,
+      state: location.state,
+      district: location.district,
+      latitude: Number(location.latitude),
+      longitude: Number(location.longitude)
+    });
+  }
+  if (action === 'delete-saved-location') {
+    const location = savedLocations.find(item => item.id === Number(target.dataset.id));
+    if (!location || !authToken) return;
+    fetch(`${BACKEND_API_BASE}/api/profile/locations/${location.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${authToken}` }
+    }).then(async response => {
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.detail || `Could not delete location (${response.status}).`);
+      }
+      savedLocations = savedLocations.filter(item => item.id !== location.id);
+      authMessage = '';
+      render();
+    }).catch(error => {
+      authMessage = error.message || 'Could not delete saved location.';
+      render();
+    });
+  }
   if (action === 'clear-data') {
     const confirmed = window.confirm('Clear saved profile, reports, notifications and locations from this browser? This cannot be undone.');
     if (confirmed) { localStorage.removeItem(storageKey); state = structuredClone(initialState); render(); toast('Local demo data cleared.'); }
@@ -645,6 +943,10 @@ document.addEventListener('click', event => {
 });
 document.addEventListener('input', event => {
   const target = event.target;
+  if (target.dataset.agentPayload) {
+    agentPayloads[target.dataset.agentPayload] = target.value;
+    return;
+  }
   if (target.matches('#search-form [name="query"]')) {
     state.locationSearch.query = target.value;
     queueLocationSearch(target.value);
@@ -652,7 +954,16 @@ document.addEventListener('input', event => {
 });
 document.addEventListener('change', event => {
   const target = event.target;
+  if (target.dataset.agentImage === 'vision') {
+    setVisionImage(target.files?.[0]);
+    return;
+  }
   if (target.dataset.change === 'language') { state.profile.language = target.value; persist(); render(); }
+  if (target.dataset.change === 'scenario') {
+    state.scenario = target.value;
+    persist();
+    loadWeather(state.selectedLocation);
+  }
   if (target.dataset.change === 'city') {
     const city = cities[target.value];
     if (city) selectLocation({ name: target.value, state: city.area, latitude: city.lat, longitude: city.lon });
@@ -709,7 +1020,28 @@ document.addEventListener('submit', event => {
   if (!(form instanceof HTMLFormElement)) return;
   event.preventDefault();
   const data = new FormData(form);
+  if (form.dataset.agentForm) {
+    const agentId = form.dataset.agentForm;
+    const rawPayload = String(data.get('payload') || '');
+    agentPayloads[agentId] = rawPayload;
+    try {
+      const payload = JSON.parse(rawPayload);
+      if (!payload || Array.isArray(payload) || typeof payload !== 'object') {
+        throw new Error('Agent input must be a JSON object.');
+      }
+      runAgent(agentId, payload);
+    } catch (error) {
+      agentOutputs[agentId] = { error: error.message || 'Invalid JSON input.' };
+      render();
+    }
+    return;
+  }
   if (form.id === 'map-search-form') { searchLocations(data.get('query')); return; }
+  if (form.id === 'workflow-form') {
+    const message = String(data.get('message') || '').trim();
+    if (message && !workflowBusy) runWorkflow(message);
+    return;
+  }
   if (form.id === 'citizen-report-form') {
     if (!authToken) { reportMessage = 'Sign in before submitting.'; render(); return; }
     const payload = Object.fromEntries(data.entries());
@@ -779,6 +1111,14 @@ document.addEventListener('submit', event => {
       persist();
       render();
     });
+    return;
+  }
+  if (form.id === 'saved-location-form') {
+    saveAuthenticatedLocation(form);
+    return;
+  }
+  if (form.id === 'change-password-form') {
+    changeAuthenticatedPassword(form);
     return;
   }
   if (form.id === 'location-form') {

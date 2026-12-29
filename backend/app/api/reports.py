@@ -1,6 +1,7 @@
 """Authenticated citizen reports and anonymous PostGIS aggregates."""
 
 from datetime import datetime
+import math
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -104,6 +105,43 @@ def nearby_reports(
 ):
     if radius_km not in (1, 5, 10):
         raise HTTPException(status_code=422, detail="Radius must be 1, 5, or 10 km.")
+    if db.get_bind().dialect.name == "sqlite":
+        latitude_delta = radius_km / 110.574
+        longitude_delta = radius_km / max(1.0, 111.320 * abs(math.cos(math.radians(latitude))))
+        filters = [
+            CitizenReport.latitude.between(latitude - latitude_delta, latitude + latitude_delta),
+            CitizenReport.longitude.between(longitude - longitude_delta, longitude + longitude_delta),
+        ]
+        if category:
+            filters.append(CitizenReport.category == category)
+        candidates = db.scalars(select(CitizenReport).where(*filters)).all()
+        groups: dict[tuple[float, float, str], int] = {}
+        for report in candidates:
+            lat, lon = float(report.latitude), float(report.longitude)
+            delta_lat = math.radians(lat - latitude)
+            delta_lon = math.radians(lon - longitude)
+            haversine = (
+                math.sin(delta_lat / 2) ** 2
+                + math.cos(math.radians(latitude))
+                * math.cos(math.radians(lat))
+                * math.sin(delta_lon / 2) ** 2
+            )
+            distance_km = 6371.0088 * 2 * math.asin(min(1.0, math.sqrt(haversine)))
+            if distance_km > radius_km:
+                continue
+            cell_lat = round(lat / 0.05) * 0.05
+            cell_lon = round(lon / 0.05) * 0.05
+            key = (round(cell_lat, 2), round(cell_lon, 2), report.category)
+            groups[key] = groups.get(key, 0) + 1
+        return {
+            "data_type": "unverified_citizen_reports",
+            "radius_km": radius_km,
+            "privacy": "Markers are grouped into approximate 0.05-degree cells; private descriptions and identities are withheld.",
+            "groups": [
+                {"latitude": lat, "longitude": lon, "category": report_category, "report_count": count}
+                for (lat, lon, report_category), count in sorted(groups.items(), key=lambda item: item[1], reverse=True)
+            ],
+        }
     # Query precise geography but release only 0.05-degree grid cells (~5 km).
     rows = db.execute(text("""
         SELECT ST_Y(ST_SnapToGrid(geom::geometry, 0.05)) AS latitude,

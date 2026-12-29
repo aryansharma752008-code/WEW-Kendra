@@ -22,8 +22,11 @@ class DatabaseConfigurationError(RuntimeError):
 
 def get_database_url() -> URL:
     direct_url = os.getenv("DATABASE_URL", "").strip()
-    if direct_url and not os.getenv("DB_USER"):
-        return make_url(direct_url)
+    if direct_url:
+        url = make_url(direct_url)
+        if url.drivername in {"postgres", "postgresql"}:
+            return url.set(drivername="postgresql+psycopg")
+        return url
 
     required = {
         "DB_HOST": os.getenv("DB_HOST", "127.0.0.1"),
@@ -32,6 +35,11 @@ def get_database_url() -> URL:
         "DB_USER": os.getenv("DB_USER", ""),
         "DB_PASSWORD": os.getenv("DB_PASSWORD", ""),
     }
+    if not required["DB_USER"] and not required["DB_PASSWORD"]:
+        return URL.create(
+            drivername="sqlite+pysqlite",
+            database=str(BACKEND_DIR / "wew_kendra.sqlite3"),
+        )
     if not required["DB_USER"] or not required["DB_PASSWORD"]:
         raise DatabaseConfigurationError(
             "Database credentials are not configured. Set DATABASE_URL or DB_USER and DB_PASSWORD in backend/.env."

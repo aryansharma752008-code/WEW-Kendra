@@ -13,9 +13,12 @@ router = APIRouter(prefix="/api/db", tags=["database"])
 @router.get("/health")
 def database_health():
     try:
-        with get_engine().connect() as connection:
-            postgis_version = connection.execute(text("SELECT PostGIS_Version()")).scalar_one()
+        engine = get_engine()
+        with engine.connect() as connection:
             connection.execute(text("SELECT 1"))
+            if engine.dialect.name == "sqlite":
+                return {"status": "healthy", "database": "sqlite", "spatial_extension": "not used"}
+            postgis_version = connection.execute(text("SELECT PostGIS_Version()")).scalar_one()
         return {"status": "healthy", "database": "postgresql", "postgis_version": postgis_version}
     except DatabaseConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
